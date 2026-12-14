@@ -4,6 +4,7 @@ import { getTerrainHeight, WORLD_BOUNDS } from '../world/WorldBuilder.js';
 import { resolveCircleCollisions } from './PlayerController.js';
 import { updateCharacterAnimation } from './AnimationHelper.js';
 import { soundSystem } from '../core/SoundSystem.js';
+import { createPathState, getNextPathWaypoint } from './Pathfinding.js';
 
 function createAlertSprite(text, color) {
   const canvas = document.createElement('canvas');
@@ -145,6 +146,7 @@ export class EnemyAgent {
     this.waitTimer = 0;
     this.investigateTarget = new THREE.Vector3();
     this.animTime = Math.random() * 10;
+    this.pathState = createPathState();
 
     this.reset();
   }
@@ -546,8 +548,16 @@ export class EnemyAgent {
   }
 
   moveToward(target, speed, dt) {
-    const dx = target.x - this.position.x;
-    const dz = target.z - this.position.z;
+    const directDist = Math.hypot(target.x - this.position.x, target.z - this.position.z);
+    if (directDist < 0.01) return;
+
+    const waypoint =
+      directDist > 1.6
+        ? getNextPathWaypoint(this.position, target, this.world.colliders, this.pathState, dt)
+        : target;
+
+    const dx = waypoint.x - this.position.x;
+    const dz = waypoint.z - this.position.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 0.01) return;
 

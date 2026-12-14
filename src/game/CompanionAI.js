@@ -5,6 +5,7 @@ import { getTerrainHeight } from '../world/WorldBuilder.js';
 import { resolveCircleCollisions } from './PlayerController.js';
 import { createSpeakingSprite, updateCharacterAnimation } from './AnimationHelper.js';
 import { lineBlockedByObstacles } from './EnemyAI.js';
+import { createPathState, getNextPathWaypoint } from './Pathfinding.js';
 
 export class CompanionAgent {
   constructor(world, data, index = 0) {
@@ -61,6 +62,7 @@ export class CompanionAgent {
     this.speakSprite = createSpeakingSprite();
     this.speakSprite.position.set(0, 2.18, 0);
     this.group.add(this.speakSprite);
+    this.pathState = createPathState();
   }
 
   attachShotgunToHand() {
@@ -126,6 +128,7 @@ export class CompanionAgent {
     this.targetPos.copy(this.homePos);
     this.lastPlayerAnchor.copy(this.homePos);
     this.retargetTimer = 0.2;
+    this.pathState = createPathState();
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
   }
@@ -401,10 +404,21 @@ export class CompanionAgent {
       }
     }
 
-    // Vector hacia objetivo + separación suave entre compañeros (solo empuja al jugador si hay choque < 0.9m)
-    let moveX = this.targetPos.x - this.position.x;
-    let moveZ = this.targetPos.z - this.position.z;
-    const distToTarget = Math.hypot(moveX, moveZ);
+    // Vector hacia objetivo (con pathfinding A* para esquivar chozas/muros/árboles) + separación suave
+    const distToTarget = Math.hypot(this.targetPos.x - this.position.x, this.targetPos.z - this.position.z);
+    const wantFollowTarget = !inTalkRange && distToTarget > 0.85;
+    let moveX = 0;
+    let moveZ = 0;
+    let moveLen = 0;
+    if (wantFollowTarget) {
+      const waypoint =
+        distToTarget > 1.6
+          ? getNextPathWaypoint(this.position, this.targetPos, this.world.colliders, this.pathState, dt)
+          : this.targetPos;
+      moveX = waypoint.x - this.position.x;
+      moveZ = waypoint.z - this.position.z;
+      moveLen = Math.hypot(moveX, moveZ);
+    }
 
     let sepX = 0;
     let sepZ = 0;
@@ -429,12 +443,11 @@ export class CompanionAgent {
     }
 
     let animState = 'idle';
-    const wantFollowTarget = !inTalkRange && distToTarget > 0.85;
     const needsMove = wantFollowTarget || Math.hypot(sepX, sepZ) > 0.35;
 
     if (needsMove) {
-      const dirX = (wantFollowTarget ? moveX / distToTarget : 0) + sepX;
-      const dirZ = (wantFollowTarget ? moveZ / distToTarget : 0) + sepZ;
+      const dirX = (wantFollowTarget && moveLen > 0.01 ? moveX / moveLen : 0) + sepX;
+      const dirZ = (wantFollowTarget && moveLen > 0.01 ? moveZ / moveLen : 0) + sepZ;
       const dirLen = Math.hypot(dirX, dirZ);
 
       if (dirLen > 0.05) {

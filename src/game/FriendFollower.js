@@ -3,6 +3,7 @@ import { modelRegistry } from '../core/ModelRegistry.js';
 import { getTerrainHeight } from '../world/WorldBuilder.js';
 import { resolveCircleCollisions } from './PlayerController.js';
 import { updateCharacterAnimation } from './AnimationHelper.js';
+import { createPathState, getNextPathWaypoint } from './Pathfinding.js';
 
 export class FriendFollower {
   constructor(scene, world) {
@@ -31,6 +32,7 @@ export class FriendFollower {
     this.invulnTimer = 0;
     this.beingCarried = false;
     this.animTime = 0;
+    this.pathState = createPathState();
 
     this.reset();
   }
@@ -41,6 +43,7 @@ export class FriendFollower {
     this.alive = true;
     this.invulnTimer = 0;
     this.beingCarried = false;
+    this.pathState = createPathState();
     this.position.copy(this.homePos);
     this.group.position.copy(this.position);
     this.group.rotation.y = 0;
@@ -107,11 +110,15 @@ export class FriendFollower {
     let animState = 'idle';
     if (dist > 2.4) {
       const speed = dist > 7 ? 7.6 : player.crouching ? 2.8 : 5.2;
-      this.position.x += (dx / dist) * speed * dt;
-      this.position.z += (dz / dist) * speed * dt;
+      const waypoint = getNextPathWaypoint(this.position, player.position, this.world.colliders, this.pathState, dt);
+      const wx = waypoint.x - this.position.x;
+      const wz = waypoint.z - this.position.z;
+      const wDist = Math.hypot(wx, wz) || 1;
+      this.position.x += (wx / wDist) * speed * dt;
+      this.position.z += (wz / wDist) * speed * dt;
       resolveCircleCollisions(this.position, 0.42, this.world.colliders);
 
-      const targetYaw = Math.atan2(dx, dz);
+      const targetYaw = Math.atan2(wx, wz);
       const diff = Math.atan2(Math.sin(targetYaw - this.group.rotation.y), Math.cos(targetYaw - this.group.rotation.y));
       this.group.rotation.y += diff * Math.min(1, dt * 10);
 
