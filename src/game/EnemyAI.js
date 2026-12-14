@@ -381,27 +381,12 @@ export class EnemyAgent {
       return;
     }
 
-    const det = this.detectBestTarget(player, companions, friend);
+    // En modo horda (Juancho rescatado), los demonios van directo hacia Sebas y Juancho
+    // sin gastar CPU en raycasts de sigilo contra 500+ colliders cada frame
+    const hordeActive = this.isTransformed && friend && friend.state === 'FOLLOWING' && friend.alive;
     const prevState = this.state;
 
-    // En modo horda (Juancho rescatado), los demonios van directo hacia Sebas y Juancho
-    const hordeActive = this.isTransformed && friend && friend.state === 'FOLLOWING' && friend.alive;
-
-    if (det.seen || det.heard) {
-      // Solo actualiza última posición conocida mientras lo ve o lo oye
-      this.activeTarget = det.target;
-      this.investigateTarget.copy(det.target.position);
-      this.lostTimer = 0;
-
-      const rate = (det.seen ? 0.95 : 0.55) * det.strength * (this.isBoss ? 1.25 : 1);
-      this.suspicion = Math.min(1, this.suspicion + rate * dt);
-
-      if (this.suspicion >= 1) {
-        this.state = 'ALERT';
-      } else if (this.suspicion > 0.25 && (this.state === 'PATROL' || this.state === 'SEARCH')) {
-        this.state = 'SUSPICIOUS';
-      }
-    } else if (hordeActive) {
+    if (hordeActive) {
       this.state = 'ALERT';
       this.suspicion = 1;
       const dPlayer = this.position.distanceTo(player.position);
@@ -409,21 +394,39 @@ export class EnemyAgent {
       const chaseTarget = dFriend < dPlayer ? friend : player;
       this.activeTarget = chaseTarget;
       this.investigateTarget.copy(chaseTarget.position);
+      this.lostTimer = 0;
     } else {
-      if (this.state === 'ALERT') {
-        this.lostTimer += dt;
-        const distToLast = Math.hypot(
-          this.investigateTarget.x - this.position.x,
-          this.investigateTarget.z - this.position.z
-        );
-        // Si se escondió y ya no lo ve (1.8s o llegó al último punto visto), entra en MODO BÚSQUEDA
-        if (this.lostTimer > 1.8 || distToLast < 1.8) {
-          this.state = 'SEARCH';
-          this.searchTimer = 5.5;
-          this.suspicion = 0.65;
-          this.lostTimer = 0;
+      const det = this.detectBestTarget(player, companions, friend);
+
+      if (det.seen || det.heard) {
+        // Solo actualiza última posición conocida mientras lo ve o lo oye
+        this.activeTarget = det.target;
+        this.investigateTarget.copy(det.target.position);
+        this.lostTimer = 0;
+
+        const rate = (det.seen ? 0.95 : 0.55) * det.strength * (this.isBoss ? 1.25 : 1);
+        this.suspicion = Math.min(1, this.suspicion + rate * dt);
+
+        if (this.suspicion >= 1) {
+          this.state = 'ALERT';
+        } else if (this.suspicion > 0.25 && (this.state === 'PATROL' || this.state === 'SEARCH')) {
+          this.state = 'SUSPICIOUS';
         }
-      } else if (this.state === 'SEARCH') {
+      } else {
+        if (this.state === 'ALERT') {
+          this.lostTimer += dt;
+          const distToLast = Math.hypot(
+            this.investigateTarget.x - this.position.x,
+            this.investigateTarget.z - this.position.z
+          );
+          // Si se escondió y ya no lo ve (1.8s o llegó al último punto visto), entra en MODO BÚSQUEDA
+          if (this.lostTimer > 1.8 || distToLast < 1.8) {
+            this.state = 'SEARCH';
+            this.searchTimer = 5.5;
+            this.suspicion = 0.65;
+            this.lostTimer = 0;
+          }
+        } else if (this.state === 'SEARCH') {
         this.searchTimer -= dt;
         this.suspicion = Math.max(0.2, (this.searchTimer / 5.5) * 0.65);
         if (this.searchTimer <= 0) {
@@ -431,11 +434,12 @@ export class EnemyAgent {
           this.suspicion = 0;
           this.activeTarget = null;
         }
-      } else {
-        this.suspicion = Math.max(0, this.suspicion - 0.28 * dt);
-        if (this.suspicion <= 0.05) {
-          this.state = 'PATROL';
-          this.activeTarget = null;
+        } else {
+          this.suspicion = Math.max(0, this.suspicion - 0.28 * dt);
+          if (this.suspicion <= 0.05) {
+            this.state = 'PATROL';
+            this.activeTarget = null;
+          }
         }
       }
     }
@@ -465,8 +469,8 @@ export class EnemyAgent {
         soundSystem.playSfx('demon_distant', 0.55, 7.0, this.position);
       }
 
-      if (dist <= 2.35 && (det.seen || hordeActive) && (det.target || this.activeTarget)) {
-        const hitTarget = det.target ?? this.activeTarget;
+      if (dist <= 2.35 && (hordeActive || this.state === 'ALERT') && this.activeTarget) {
+        const hitTarget = this.activeTarget;
         this.faceDirection(dx, dz, dt * 12);
         if (this.attackCooldown <= 0) {
           this.attackCooldown = this.isBoss ? 1.05 : 1.3;
@@ -667,6 +671,10 @@ export function spawnDemonReinforcements(scene, world, playerPos, lookDir, count
     demon.isReinforcement = true;
     demon.maxHp = 135;
     demon.hp = 135;
+    // Evitar 20+ pases extra de shadow map skinned en horda
+    demon.group.traverse((obj) => {
+      if (obj.isMesh) obj.castShadow = false;
+    });
     demon.triggerFuryAlert(playerPos);
     spawned.push(demon);
   }

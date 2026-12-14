@@ -137,6 +137,9 @@ export class PlayerController {
 
     this.radius = 0.48;
     this.animTime = 0;
+    this.currentAnimState = 'idle';
+    this.characterId = 'Sebas';
+    this.modelKey = 'player';
     this.stepTimer = 0;
     this.keys = new Set();
 
@@ -186,9 +189,30 @@ export class PlayerController {
     }, { passive: true });
   }
 
+  setCharacter(characterId, modelKey, spawnX = 0, spawnZ = 281.5, rotY = 0) {
+    this.characterId = characterId || 'Sebas';
+    this.spawnX = spawnX;
+    this.spawnZ = spawnZ;
+    this.spawnRotY = rotY;
+    if (modelKey && modelKey !== this.modelKey && modelRegistry.hasCustomModel(modelKey)) {
+      this.scene.remove(this.group);
+      this.instance = modelRegistry.spawn(modelKey);
+      this.group = this.instance.group;
+      this.group.visible = !this.firstPerson;
+      this.scene.add(this.group);
+      this.modelKey = modelKey;
+      this.rightHandBone = null;
+      this.group.traverse((obj) => {
+        if (obj.isBone && obj.name.toLowerCase().replace(/[^a-z]/g, '').endsWith('righthand')) {
+          this.rightHandBone = obj;
+        }
+      });
+    }
+  }
+
   reset() {
-    this.position.set(0, 0, 281.5);
-    this.yaw = 0;
+    this.position.set(this.spawnX ?? 0, 0, this.spawnZ ?? 281.5);
+    this.yaw = this.spawnRotY ?? 0;
     this.pitch = 0.04;
     this.health = 100;
     this.stamina = 100;
@@ -392,6 +416,7 @@ export class PlayerController {
     else if (isMoving) animState = 'walk';
 
     updateCharacterAnimation(this.instance, { state: animState, time: this.animTime, dt });
+    this.currentAnimState = animState;
     this.updateShotgunView(dt);
     this.updateCamera(dt);
   }

@@ -140,6 +140,41 @@
         <div class="brief-item">⚠️ <b>La Mujer:</b> Ella lo mantiene vigilado en el ranchón principal. Despiértalo y escóltalo de vuelta a la carretera.</div>
       </div>
       <button id="btn-start" class="primary-btn" disabled>CARGANDO...</button>
+      <button id="btn-mp-open" class="secondary-btn hidden">MULTIJUGADOR (SALA)</button>
+
+      <div id="mp-lobby-box" class="mp-lobby hidden">
+        <div id="mp-join-create">
+          <div class="mp-row">
+            <input id="mp-name-input" class="mp-input" type="text" maxlength="16" placeholder="Tu nombre (ej. Sebas)" value="Jugador" />
+            <button id="btn-mp-create" class="primary-btn mp-sm-btn">CREAR SALA</button>
+          </div>
+          <div class="mp-row" style="margin-top:8px;">
+            <input id="mp-code-input" class="mp-input" type="text" maxlength="6" placeholder="Código de sala (ej. VG48K)" style="text-transform:uppercase;" />
+            <button id="btn-mp-join" class="secondary-btn mp-sm-btn" style="margin-top:0;">UNIRSE</button>
+          </div>
+          <button id="btn-mp-back" class="secondary-btn" style="margin-top:10px;width:100%;">VOLVER</button>
+        </div>
+
+        <div id="mp-room-view" class="hidden">
+          <div class="mp-room-header">
+            <div>
+              <span class="mp-label">CÓDIGO DE SALA:</span>
+              <span id="mp-room-code" class="mp-code-badge">-----</span>
+            </div>
+            <button id="btn-mp-copy" class="secondary-btn mp-xs-btn">COPIAR</button>
+          </div>
+          <div class="mp-sub">Elige tu personaje. Los espacios vacíos se rellenan con bots de IA.</div>
+          <div id="mp-char-grid" class="mp-char-grid"></div>
+          <div id="mp-wait-note" class="mp-wait-note hidden">Esperando a que el anfitrión inicie la partida...</div>
+          <div class="mp-row" style="margin-top:12px;">
+            <button id="btn-mp-start" class="primary-btn" style="flex:1;">INICIAR EN GRUPO</button>
+            <button id="btn-mp-leave" class="secondary-btn" style="margin-top:0;">SALIR</button>
+          </div>
+        </div>
+
+        <div id="mp-error" class="mp-error hidden"></div>
+      </div>
+
       <div id="loading-wrap" class="loading-wrap">
         <div class="loading-bar-bg">
           <div id="loading-bar-fill" class="loading-bar-fill"></div>

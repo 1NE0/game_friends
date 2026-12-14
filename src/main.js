@@ -3,11 +3,14 @@ import { modelRegistry } from './core/ModelRegistry.js';
 import { soundSystem } from './core/SoundSystem.js';
 import { WorldBuilder } from './world/WorldBuilder.js';
 import { PlayerController } from './game/PlayerController.js';
-import { createVillageEnemies, lineBlockedByObstacles, spawnDemonReinforcements } from './game/EnemyAI.js';
+import { createVillageEnemies, EnemyAgent, lineBlockedByObstacles, spawnDemonReinforcements } from './game/EnemyAI.js';
 import { FriendFollower } from './game/FriendFollower.js';
 import { CompanionAgent } from './game/CompanionAI.js';
+import { updateCharacterAnimation } from './game/AnimationHelper.js';
 import { HUDManager } from './game/HUDManager.js';
 import { CarIntroScene } from './game/CarIntroScene.js';
+import { multiplayer, PLAYABLE_CHARACTERS } from './net/MultiplayerManager.js';
+import { RemotePlayer } from './net/RemotePlayer.js';
 
 const container = document.getElementById('game-container');
 const startScreen = document.getElementById('start-screen');
@@ -74,8 +77,12 @@ class VillagorgonaGame {
     this.thrownRocks = [];
     this.pelletTracers = [];
     this.bloodParticles = [];
+    this.remotePlayers = new Map();
+    this.netSyncTimer = 0;
+    this.worldSyncTimer = 0;
     this.clock = new THREE.Clock();
     this.pendingAction = null;
+    this.bindMultiplayerUI();
 
     window.addEventListener('resize', () => this.onResize());
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
@@ -152,7 +159,8 @@ class VillagorgonaGame {
     if (loadingBarFill) loadingBarFill.style.width = '100%';
     this.state = 'MENU';
     btnStart.disabled = false;
-    btnStart.textContent = 'INICIAR MISIÓN';
+    btnStart.textContent = 'INICIAR MISIÓN (SOLO)';
+    document.getElementById('btn-mp-open')?.classList.remove('hidden');
     loadingStatus.textContent = '¡Listo para jugar! (100%)';
 
     this.animate();
@@ -371,6 +379,9 @@ class VillagorgonaGame {
       const baseDmg = (1 - dist / 17) * 95 + 30;
       const dmg = Math.round(baseDmg * mult);
       const died = enemy.takeDamage(dmg, p);
+      if (multiplayer.isActive && !multiplayer.isHost) {
+        multiplayer.sendRelay('enemy_hit', { id: enemy.id, dmg, fx: p.x, fz: p.z });
+      }
       if (died) pts += 100;
       pointsGained += pts;
       this.score += pts;
@@ -379,6 +390,13 @@ class VillagorgonaGame {
       this.spawnBloodBurst(new THREE.Vector3(enemy.position.x, bloodY, enemy.position.z));
       hits++;
       if (died) kills++;
+    }
+
+    if (multiplayer.isActive) {
+      multiplayer.sendRelay('fire_shotgun', {
+        ox: muzzleOrigin.x, oy: muzzleOrigin.y, oz: muzzleOrigin.z,
+        dx: lookDir.x, dy: lookDir.y, dz: lookDir.z,
+      });
     }
 
     if (headshot) {
@@ -631,6 +649,415 @@ class VillagorgonaGame {
     this.hud.showToast('Misión reiniciada. Usa C para agacharte y los arbustos para ocultarte.', 4.5);
   }
 
+  bindMultiplayerUI() {
+    const btnOpen = document.getElementById('btn-mp-open');
+    const lobbyBox = document.getElementById('mp-lobby-box');
+    const joinCreate = document.getElementById('mp-join-create');
+    const roomView = document.getElementById('mp-room-view');
+    const btnBack = document.getElementById('btn-mp-back');
+    const btnCreate = document.getElementById('btn-mp-create');
+    const btnJoin = document.getElementById('btn-mp-join');
+    const btnCopy = document.getElementById('btn-mp-copy');
+    const btnMpStart = document.getElementById('btn-mp-start');
+    const btnLeave = document.getElementById('btn-mp-leave');
+    const nameInput = document.getElementById('mp-name-input');
+    const codeInput = document.getElementById('mp-code-input');
+    const errEl = document.getElementById('mp-error');
+    const briefEl = document.querySelector('#start-screen .mission-brief');
+
+    const showErr = (msg) => {
+      if (!errEl) return;
+      errEl.textContent = msg || '';
+      errEl.classList.toggle('hidden', !msg);
+    };
+
+    btnOpen?.addEventListener('click', () => {
+      lobbyBox?.classList.remove('hidden');
+      btnOpen.classList.add('hidden');
+      btnStart.classList.add('hidden');
+      briefEl?.classList.add('hidden');
+      showErr('');
+    });
+
+    btnBack?.addEventListener('click', () => {
+      lobbyBox?.classList.add('hidden');
+      btnOpen?.classList.remove('hidden');
+      btnStart.classList.remove('hidden');
+      briefEl?.classList.remove('hidden');
+      showErr('');
+    });
+
+    btnCreate?.addEventListener('click', () => {
+      showErr('');
+      multiplayer.createRoom(nameInput?.value.trim() || 'Anfitrión', 'Sebas');
+    });
+
+    btnJoin?.addEventListener('click', () => {
+      showErr('');
+      multiplayer.joinRoom(codeInput?.value || '', nameInput?.value.trim() || 'Jugador');
+    });
+
+    btnCopy?.addEventListener('click', () => {
+      const code = multiplayer.room?.code;
+      if (!code) return;
+      navigator.clipboard?.writeText(code).catch(() => {});
+      btnCopy.textContent = '¡COPIADO!';
+      setTimeout(() => { btnCopy.textContent = 'COPIAR'; }, 1400);
+    });
+
+    btnMpStart?.addEventListener('click', () => multiplayer.startGame());
+    btnLeave?.addEventListener('click', () => {
+      multiplayer.leaveRoom();
+      roomView?.classList.add('hidden');
+      joinCreate?.classList.remove('hidden');
+      showErr('');
+    });
+
+    multiplayer.on('room_error', (msg) => showErr(msg));
+    multiplayer.on('room_update', (room) => this.renderMpRoom(room));
+    multiplayer.on('game_started', () => this.startMultiplayerGame());
+
+    multiplayer.on('net:player_state', ({ from, data }) => {
+      const rp = this.remotePlayers.get(from);
+      if (rp) rp.applyNetState(data);
+    });
+
+    multiplayer.on('net:fire_shotgun', ({ data }) => {
+      if (!data) return;
+      const origin = new THREE.Vector3(data.ox, data.oy, data.oz);
+      const dir = new THREE.Vector3(data.dx, data.dy, data.dz);
+      this.spawnShotgunPellets(origin, dir, 6);
+      soundSystem.playSfx('shotgun_fire', 0.65, 0.16, origin);
+    });
+
+    multiplayer.on('net:enemy_hit', ({ data }) => {
+      if (!multiplayer.isHost || !data) return;
+      const enemy = this.enemies.find((e) => e.id === data.id);
+      if (enemy && !enemy.dead) {
+        enemy.takeDamage(data.dmg || 45, new THREE.Vector3(data.fx || 0, 0, data.fz || 0));
+      }
+    });
+
+    multiplayer.on('net:collect_med', ({ data }) => {
+      const med = this.world?.medicineSpots?.find((m) => m.id === data?.id);
+      if (med && !med.collected) {
+        med.collected = true;
+        med.mesh.visible = false;
+        this.medsCollected++;
+        soundSystem.playPickup();
+        this.hud.showToast(`Un compañero recogió ${med.name} (${this.medsCollected}/${this.medsTotal}).`, 3.0);
+      }
+    });
+
+    multiplayer.on('net:wake_juancho', () => {
+      if (this.friend.state === 'SEDATED') {
+        this.triggerJuanchoHorde();
+      }
+    });
+
+    multiplayer.on('net:world_state', ({ data }) => {
+      if (!multiplayer.isHost && data) this.applyHostWorldState(data);
+    });
+  }
+
+  renderMpRoom(room) {
+    const joinCreate = document.getElementById('mp-join-create');
+    const roomView = document.getElementById('mp-room-view');
+    const codeBadge = document.getElementById('mp-room-code');
+    const grid = document.getElementById('mp-char-grid');
+    const btnMpStart = document.getElementById('btn-mp-start');
+    const waitNote = document.getElementById('mp-wait-note');
+
+    if (!room) {
+      roomView?.classList.add('hidden');
+      joinCreate?.classList.remove('hidden');
+      return;
+    }
+
+    joinCreate?.classList.add('hidden');
+    roomView?.classList.remove('hidden');
+    if (codeBadge) codeBadge.textContent = room.code;
+    if (btnMpStart) btnMpStart.classList.toggle('hidden', !multiplayer.isHost);
+    if (waitNote) waitNote.classList.toggle('hidden', multiplayer.isHost);
+
+    if (!grid) return;
+    grid.innerHTML = '';
+    for (const ch of PLAYABLE_CHARACTERS) {
+      const owner = room.players.find((p) => p.character === ch.id);
+      const isMine = owner?.id === multiplayer.selfId;
+      const isTaken = Boolean(owner && !isMine);
+
+      const card = document.createElement('div');
+      card.className = `mp-char-card${isMine ? ' mine' : ''}${isTaken ? ' taken' : ''}`;
+      card.innerHTML = `
+        <div class="mp-char-name">${ch.id}</div>
+        <div class="mp-char-role">${ch.role}</div>
+        <div class="mp-char-owner">${
+          isMine ? `★ Tú (${owner.name})` : isTaken ? `👤 ${owner.name}` : '🤖 Bot IA'
+        }</div>
+      `;
+      if (!isTaken && !isMine) {
+        card.addEventListener('click', () => multiplayer.selectCharacter(ch.id));
+      }
+      grid.appendChild(card);
+    }
+  }
+
+  startMultiplayerGame() {
+    soundSystem.ensureContext();
+    soundSystem.ensureShotgunBuffer();
+    this.fadeTransition(() => {
+      startScreen.classList.add('hidden');
+      introOverlay?.classList.add('hidden');
+      soundSystem.startAmbience();
+      this.setupMultiplayerActors();
+      this.resetMission();
+      this.state = 'PLAYING';
+      this.hud.setPlayingVisible(true);
+      this.requestLock();
+      const myChar = multiplayer.getSelfCharacter();
+      const botNames = multiplayer.getBotCharacterIds();
+      this.hud.showToast(
+        `Sala ${multiplayer.room.code}: Juegas como ${myChar}. ${
+          botNames.length ? `Bots IA en equipo: ${botNames.join(', ')}.` : '¡Equipo completo de jugadores!'
+        }`,
+        5.5
+      );
+    });
+  }
+
+  setupMultiplayerActors() {
+    for (const rp of this.remotePlayers.values()) rp.dispose();
+    this.remotePlayers.clear();
+
+    const myCharId = multiplayer.getSelfCharacter();
+    const myDef = PLAYABLE_CHARACTERS.find((c) => c.id === myCharId) || PLAYABLE_CHARACTERS[0];
+    this.player.setCharacter(myDef.id, myDef.modelKey, myDef.x, myDef.z, myDef.rotY);
+
+    // Ocultar y filtrar bots para personajes que ahora son controlados por humanos
+    const botIds = new Set(multiplayer.getBotCharacterIds());
+    for (const comp of this.companions) {
+      const keep = botIds.has(comp.name);
+      comp.group.visible = keep;
+      if (!keep) comp.flashlight.intensity = 0;
+    }
+    this.companions = this.companions.filter((c) => botIds.has(c.name));
+
+    // Si nadie eligió a Sebas, crear un bot de IA para Sebas
+    if (botIds.has('Sebas') && !this.companions.some((c) => c.name === 'Sebas')) {
+      const sebasInst = modelRegistry.spawn('player');
+      sebasInst.group.position.set(0, 0, 281.5);
+      this.scene.add(sebasInst.group);
+      this.companions.push(new CompanionAgent(this.world, {
+        name: 'Sebas',
+        modelKey: 'player',
+        x: 0,
+        z: 281.5,
+        rotY: 0,
+        line: 'Sebas: "¡Cubran los flancos!"',
+        instance: sebasInst,
+      }, this.companions.length));
+    }
+    this.wiliam = this.companions.find((c) => c.name === 'Wiliam') ?? null;
+
+    // Crear avatares remotos para los demás jugadores humanos
+    for (const peer of multiplayer.getRemotePlayers()) {
+      this.remotePlayers.set(peer.id, new RemotePlayer(this.scene, peer));
+    }
+  }
+
+  triggerJuanchoHorde() {
+    this.friend.wakeUp();
+    this.world.exitBeacon.visible = true;
+    soundSystem.playRescue();
+    soundSystem.playRescueAction();
+    soundSystem.playDemonRoar(0.5);
+    for (const enemy of this.enemies) {
+      if (!enemy.isBoss) enemy.transformToDemon();
+    }
+    if (!multiplayer.isActive || multiplayer.isHost) {
+      const look = new THREE.Vector3();
+      this.camera.getWorldDirection(look);
+      const wave = spawnDemonReinforcements(this.scene, this.world, this.player.position, look, 8);
+      this.enemies.push(...wave);
+      setTimeout(() => {
+        if (this.state === 'PLAYING' && this.friend.state === 'FOLLOWING') {
+          const l2 = new THREE.Vector3();
+          this.camera.getWorldDirection(l2);
+          const wave2 = spawnDemonReinforcements(this.scene, this.world, this.player.position, l2, 8);
+          this.enemies.push(...wave2);
+        }
+      }, 1200);
+      this.hordeWaveTimer = 10;
+    }
+    for (const sh of this.world.shellPickups) {
+      if (sh.isHordeDrop) {
+        sh.collected = false;
+        sh.mesh.visible = true;
+      }
+    }
+    for (const comp of this.companions) {
+      if (comp.alive) comp.combatMode = true;
+    }
+    this.wifeBoss.triggerFuryAlert(this.player.position);
+    this.hud.showToast('¡Juancho despertó! ¡Protejan a Juancho de las hordas hasta el carro!', 6.0);
+  }
+
+  syncMultiplayer(dt) {
+    if (!multiplayer.isActive) return;
+
+    this.netSyncTimer -= dt;
+    if (this.netSyncTimer <= 0) {
+      this.netSyncTimer = 0.05;
+      multiplayer.sendRelay('player_state', {
+        x: +this.player.position.x.toFixed(2),
+        y: +this.player.position.y.toFixed(2),
+        z: +this.player.position.z.toFixed(2),
+        yaw: +this.player.yaw.toFixed(3),
+        hp: Math.round(this.player.health),
+        alive: !this.player.dead,
+        crouch: this.player.crouching,
+        sprint: this.player.sprinting,
+        flash: this.player.flashlightOn,
+        carry: this.player.carryingFriend,
+        anim: this.player.currentAnimState || 'idle',
+        gun: this.player.getEquippedItem() === 'shotgun',
+      });
+    }
+
+    if (multiplayer.isHost) {
+      this.worldSyncTimer -= dt;
+      if (this.worldSyncTimer <= 0) {
+        this.worldSyncTimer = 0.075;
+        multiplayer.sendRelay('world_state', {
+          meds: this.world.medicineSpots.filter((m) => m.collected).map((m) => m.id),
+          bots: this.companions.map((c) => ({
+            n: c.name,
+            x: +c.position.x.toFixed(2),
+            y: +c.position.y.toFixed(2),
+            z: +c.position.z.toFixed(2),
+            yaw: +c.yaw.toFixed(3),
+            hp: Math.round(c.health),
+            alive: c.alive,
+            combat: c.combatMode,
+            flash: c.flashlightOn,
+          })),
+          friend: {
+            x: +this.friend.position.x.toFixed(2),
+            y: +this.friend.position.y.toFixed(2),
+            z: +this.friend.position.z.toFixed(2),
+            yaw: +this.friend.group.rotation.y.toFixed(3),
+            st: this.friend.state,
+            hp: Math.round(this.friend.health),
+            alive: this.friend.alive,
+          },
+          enemies: this.enemies.map((e) => ({
+            id: e.id,
+            x: +e.position.x.toFixed(2),
+            y: +e.position.y.toFixed(2),
+            z: +e.position.z.toFixed(2),
+            yaw: +e.yaw.toFixed(3),
+            hp: Math.round(e.hp),
+            dead: e.dead,
+            st: e.state,
+            demon: e.isTransformed,
+            boss: e.isBoss,
+          })),
+        });
+      }
+    }
+  }
+
+  applyHostWorldState(state) {
+    if (Array.isArray(state.meds)) {
+      let count = 0;
+      for (const m of this.world.medicineSpots) {
+        if (state.meds.includes(m.id)) {
+          m.collected = true;
+          m.mesh.visible = false;
+          count++;
+        }
+      }
+      this.medsCollected = count;
+    }
+
+    if (Array.isArray(state.bots)) {
+      for (const b of state.bots) {
+        const comp = this.companions.find((c) => c.name === b.n);
+        if (!comp) continue;
+        const moved = Math.hypot(b.x - comp.position.x, b.z - comp.position.z);
+        comp.position.set(b.x, b.y, b.z);
+        comp.yaw = b.yaw;
+        comp.health = b.hp;
+        comp.alive = b.alive;
+        comp.combatMode = b.combat;
+        comp.flashlightOn = b.flash;
+        comp.group.position.copy(comp.position);
+        comp.group.rotation.y = comp.yaw;
+        if (comp.gunMesh) comp.gunMesh.visible = b.combat;
+        updateCharacterAnimation(comp.instance, {
+          state: !b.alive ? 'death' : b.combat ? (moved > 0.05 ? 'runGun' : 'gunIdle') : moved > 0.05 ? 'walk' : 'idle',
+          time: comp.animTime,
+          dt: 0.016,
+        });
+        comp.updateGunTransform();
+      }
+    }
+
+    if (state.friend) {
+      const f = state.friend;
+      const moved = Math.hypot(f.x - this.friend.position.x, f.z - this.friend.position.z);
+      this.friend.position.set(f.x, f.y, f.z);
+      this.friend.group.position.copy(this.friend.position);
+      this.friend.group.rotation.y = f.yaw;
+      this.friend.state = f.st;
+      this.friend.health = f.hp;
+      this.friend.alive = f.alive;
+      updateCharacterAnimation(this.friend.instance, {
+        state: !f.alive ? 'death' : f.st === 'SEDATED' ? 'sleeping' : moved > 0.05 ? 'walk' : 'idle',
+        time: this.friend.animTime,
+        dt: 0.016,
+      });
+    }
+
+    if (Array.isArray(state.enemies)) {
+      for (const ed of state.enemies) {
+        let enemy = this.enemies.find((e) => e.id === ed.id);
+        if (!enemy && ed.demon && !ed.boss) {
+          enemy = new EnemyAgent(this.scene, this.world, {
+            id: ed.id,
+            isBoss: false,
+            modelKey: 'warriorDemon',
+            patrolPoints: [[ed.x, ed.z]],
+            speed: 2.9,
+            chaseSpeed: 6.2,
+            damage: 22,
+          });
+          enemy.isTransformed = true;
+          enemy.isReinforcement = true;
+          this.enemies.push(enemy);
+        }
+        if (!enemy) continue;
+        if (ed.demon && !enemy.isTransformed && !enemy.isBoss) {
+          enemy.transformToDemon();
+        }
+        const moved = Math.hypot(ed.x - enemy.position.x, ed.z - enemy.position.z);
+        enemy.position.set(ed.x, ed.y, ed.z);
+        enemy.yaw = ed.yaw;
+        enemy.hp = ed.hp;
+        enemy.dead = ed.dead;
+        enemy.state = ed.st;
+        enemy.group.position.copy(enemy.position);
+        enemy.group.rotation.y = enemy.yaw;
+        updateCharacterAnimation(enemy.instance, {
+          state: ed.dead ? 'death' : ed.st === 'ALERT' ? 'run' : moved > 0.03 ? 'walk' : 'idle',
+          time: enemy.animTime,
+          dt: 0.016,
+        });
+      }
+    }
+  }
+
   resetMission() {
     this.medsCollected = 0;
     this.passedSign = false;
@@ -714,6 +1141,9 @@ class VillagorgonaGame {
           m.mesh.visible = false;
           this.medsCollected++;
           soundSystem.playPickup();
+          if (multiplayer.isActive) {
+            multiplayer.sendRelay('collect_med', { id: m.id });
+          }
           if (this.medsCollected >= this.medsTotal) {
             this.hud.showToast(
               '¡Tienes todos los medicamentos! Ve al Ranchón del Noroeste y despierta a Juancho.',
@@ -737,44 +1167,8 @@ class VillagorgonaGame {
         if (this.medsCollected >= this.medsTotal) {
           this.hud.setInteractPrompt('Aplicar medicamentos y despertar a Juancho');
           this.pendingAction = () => {
-            this.friend.wakeUp();
-            this.world.exitBeacon.visible = true;
-            soundSystem.playRescue();
-            soundSystem.playRescueAction();
-            soundSystem.playDemonRoar(0.5);
-            for (const enemy of this.enemies) {
-              if (!enemy.isBoss) {
-                enemy.transformToDemon();
-              }
-            }
-            const look = new THREE.Vector3();
-            this.camera.getWorldDirection(look);
-            const wave = spawnDemonReinforcements(this.scene, this.world, this.player.position, look, 16);
-            this.enemies.push(...wave);
-            this.hordeWaveTimer = 10;
-            for (const sh of this.world.shellPickups) {
-              if (sh.isHordeDrop) {
-                sh.collected = false;
-                sh.mesh.visible = true;
-              }
-            }
-            setTimeout(() => {
-              if (this.state === 'PLAYING') soundSystem.playVoice('a_discurso', 20, 0.9);
-            }, 2600);
-            const br = this.companions.find((c) => c.name === 'Brayan');
-            if (br && br.alive && br.position.distanceTo(this.player.position) <= 22) {
-              setTimeout(() => {
-                if (this.state === 'PLAYING') soundSystem.playVoice('b_son_muchos', 20, 0.95, br.position);
-              }, 900);
-            }
-            for (const comp of this.companions) {
-              if (comp.alive) comp.combatMode = true;
-            }
-            this.wifeBoss.triggerFuryAlert(this.player.position);
-            this.hud.showToast(
-              '¡Juancho despertó! ¡Protege a Juancho de las hordas de demonios hasta llegar al carro!',
-              6.5
-            );
+            if (multiplayer.isActive) multiplayer.sendRelay('wake_juancho', {});
+            this.triggerJuanchoHorde();
           };
         } else {
           this.hud.setInteractPrompt(
@@ -1195,16 +1589,16 @@ class VillagorgonaGame {
       this.lastBrayanHp = brayan.health;
     }
 
-    // Oleadas continuas de demonios durante el escape con Juancho
-    if (this.friend.state === 'FOLLOWING') {
+    // Oleadas continuas de demonios durante el escape con Juancho (solo anfitrión o modo solo)
+    if (this.friend.state === 'FOLLOWING' && (!multiplayer.isActive || multiplayer.isHost)) {
       this.hordeWaveTimer -= 1 / 60;
       if (this.hordeWaveTimer <= 0) {
         this.hordeWaveTimer = 10;
         const aliveDemons = this.enemies.filter((e) => !e.dead && !e.isBoss).length;
-        if (aliveDemons < 28) {
+        if (aliveDemons < 20) {
           const look = new THREE.Vector3();
           this.camera.getWorldDirection(look);
-          const extra = spawnDemonReinforcements(this.scene, this.world, this.player.position, look, 7);
+          const extra = spawnDemonReinforcements(this.scene, this.world, this.player.position, look, 6);
           this.enemies.push(...extra);
           soundSystem.playDemonRoar(2.0);
         }
@@ -1263,32 +1657,40 @@ class VillagorgonaGame {
       this.elapsedTime += dt;
       this.player.update(dt, false);
       soundSystem.updateListener(this.player.position, this.player.yaw);
-      this.friend.update(dt, this.player);
+      for (const rp of this.remotePlayers.values()) {
+        rp.update(dt);
+      }
+      this.syncMultiplayer(dt);
 
-      for (const comp of this.companions) {
-        comp.update(
-          dt,
-          this.player,
-          this.enemies,
-          this.companions,
-          (c, enemy) => {
-            this.throwCompanionRock(c, enemy);
-          },
-          (c, enemy) => {
-            const origin = new THREE.Vector3(c.position.x, c.position.y + 1.35, c.position.z);
-            const aim = new THREE.Vector3(
-              enemy.position.x - origin.x,
-              (enemy.position.y + 1.1) - origin.y,
-              enemy.position.z - origin.z
-            ).normalize();
-            this.spawnShotgunPellets(origin, aim, 6);
-            soundSystem.playSfx('shotgun_fire', 0.55, 0.18, c.position);
-            if (!lineBlockedByObstacles(c.position.x, c.position.z, enemy.position.x, enemy.position.z, this.world)) {
-              enemy.takeDamage(45, c.position);
-              this.spawnBloodBurst(new THREE.Vector3(enemy.position.x, enemy.position.y + 1.15, enemy.position.z), 10);
+      const isAuthority = !multiplayer.isActive || multiplayer.isHost;
+      if (isAuthority) {
+        this.friend.update(dt, this.player);
+
+        for (const comp of this.companions) {
+          comp.update(
+            dt,
+            this.player,
+            this.enemies,
+            this.companions,
+            (c, enemy) => {
+              this.throwCompanionRock(c, enemy);
+            },
+            (c, enemy) => {
+              const origin = new THREE.Vector3(c.position.x, c.position.y + 1.35, c.position.z);
+              const aim = new THREE.Vector3(
+                enemy.position.x - origin.x,
+                (enemy.position.y + 1.1) - origin.y,
+                enemy.position.z - origin.z
+              ).normalize();
+              this.spawnShotgunPellets(origin, aim, 6);
+              soundSystem.playSfx('shotgun_fire', 0.55, 0.18, c.position);
+              if (!lineBlockedByObstacles(c.position.x, c.position.z, enemy.position.x, enemy.position.z, this.world)) {
+                enemy.takeDamage(45, c.position);
+                this.spawnBloodBurst(new THREE.Vector3(enemy.position.x, enemy.position.y + 1.15, enemy.position.z), 10);
+              }
             }
-          }
-        );
+          );
+        }
       }
 
       // Actualizar esquirlas de escopeta y partículas de sangre
@@ -1322,24 +1724,27 @@ class VillagorgonaGame {
         }
       }
 
-      for (const enemy of this.enemies) {
-        enemy.update(
-          dt,
-          this.player,
-          this.companions,
-          this.friend,
-          () => {
-            this.hud.showToast('¡Diana te golpeó! ¡Aléjate y busca cobertura!', 2.5);
-          },
-          (killedName) => {
-            soundSystem.playAlert();
-            this.hud.showToast(`💀 ${killedName} fue asesinado por la tribu`, 5.5);
-          },
-          () => {
-            soundSystem.playAlert(this.friend.position);
-            this.hud.showToast('⚠️ ¡Están atacando a Juancho! ¡Protégelo!', 2.6);
-          }
-        );
+      if (isAuthority) {
+        const aiFriendTargets = [...this.companions, ...this.remotePlayers.values()];
+        for (const enemy of this.enemies) {
+          enemy.update(
+            dt,
+            this.player,
+            aiFriendTargets,
+            this.friend,
+            () => {
+              this.hud.showToast('¡Diana te golpeó! ¡Aléjate y busca cobertura!', 2.5);
+            },
+            (killedName) => {
+              soundSystem.playAlert();
+              this.hud.showToast(`💀 ${killedName} fue asesinado por la tribu`, 5.5);
+            },
+            () => {
+              soundSystem.playAlert(this.friend.position);
+              this.hud.showToast('⚠️ ¡Están atacando a Juancho! ¡Protégelo!', 2.6);
+            }
+          );
+        }
       }
 
       this.updateWorldEffects(dt);
@@ -1393,4 +1798,5 @@ class VillagorgonaGame {
 }
 
 const game = new VillagorgonaGame();
+window.__GAME__ = game;
 game.init();

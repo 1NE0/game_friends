@@ -1,9 +1,12 @@
-FROM nginx:alpine
+FROM node:20-alpine
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY index.html /usr/share/nginx/html/index.html
-COPY src /usr/share/nginx/html/src
-COPY public/ /usr/share/nginx/html/
+WORKDIR /app
 
+COPY server.js index.html ./
+COPY src ./src
+COPY public ./public
+
+ENV PORT=80
 EXPOSE 80
-CMD ["nginx", "-g", "daemon off;"]
+
+CMD ["node", "server.js"]

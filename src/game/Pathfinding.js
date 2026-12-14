@@ -5,6 +5,21 @@ const AGENT_PAD = 0.42;
 const COLS = Math.ceil((WORLD_BOUNDS.maxX - WORLD_BOUNDS.minX) / CELL_SIZE) + 1;
 const ROWS = Math.ceil((WORLD_BOUNDS.maxZ - WORLD_BOUNDS.minZ) / CELL_SIZE) + 1;
 const TOTAL_CELLS = COLS * ROWS;
+const MAX_ASTAR_PER_FRAME = 3;
+
+let astarFrameTs = 0;
+let astarFrameCount = 0;
+
+function canRunAStarThisFrame() {
+  const now = performance.now();
+  if (now - astarFrameTs > 14) {
+    astarFrameTs = now;
+    astarFrameCount = 0;
+  }
+  if (astarFrameCount >= MAX_ASTAR_PER_FRAME) return false;
+  astarFrameCount++;
+  return true;
+}
 
 const NAV_CACHE = new WeakMap();
 
@@ -308,14 +323,15 @@ export function findPath(startX, startZ, goalX, goalZ, colliders, maxIterations 
     return [{ x: goalX, z: goalZ }];
   }
 
-  // Suavizado (string-pulling) para eliminar zig-zag innecesario
+  // Suavizado (string-pulling) acotado para evitar O(N^2) en rutas largas
   const smoothed = [];
   let anchorX = startX;
   let anchorZ = startZ;
   let idx = 0;
   while (idx < raw.length) {
     let furthest = idx;
-    for (let j = raw.length - 1; j > idx; j--) {
+    const maxLook = Math.min(raw.length - 1, idx + 16);
+    for (let j = maxLook; j > idx; j--) {
       if (hasGridLineOfSight(grid, anchorX, anchorZ, raw[j].x, raw[j].z)) {
         furthest = j;
         break;
@@ -387,14 +403,27 @@ export function getNextPathWaypoint(pos, goal, colliders, state, dt) {
     state.waypoints.length === 0 ||
     state.index >= state.waypoints.length ||
     state.repathTimer <= 0 ||
-    goalMoved > 2.0;
+    goalMoved > 3.5;
 
   if (needRepath) {
-    state.waypoints = findPath(pos.x, pos.z, goal.x, goal.z, colliders);
-    state.index = 0;
-    state.repathTimer = 0.45 + Math.random() * 0.25;
-    state.lastGoalX = goal.x;
-    state.lastGoalZ = goal.z;
+    const grid = colliders && colliders.length > 0 ? getNavGrid(colliders) : null;
+    const directClear = !grid || hasGridLineOfSight(grid, pos.x, pos.z, goal.x, goal.z);
+    if (directClear) {
+      state.waypoints = [{ x: goal.x, z: goal.z }];
+      state.index = 0;
+      state.repathTimer = 0.55 + Math.random() * 0.35;
+      state.lastGoalX = goal.x;
+      state.lastGoalZ = goal.z;
+    } else if (canRunAStarThisFrame()) {
+      state.waypoints = findPath(pos.x, pos.z, goal.x, goal.z, colliders);
+      state.index = 0;
+      state.repathTimer = 0.65 + Math.random() * 0.45;
+      state.lastGoalX = goal.x;
+      state.lastGoalZ = goal.z;
+    } else {
+      // Presupuesto de A* agotado en este frame: reintentar muy pronto usando la ruta actual
+      state.repathTimer = 0.06 + Math.random() * 0.06;
+    }
   }
 
   while (state.index < state.waypoints.length - 1) {

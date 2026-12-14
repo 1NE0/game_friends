@@ -84,15 +84,18 @@ export class CompanionAgent {
     this.gunPosL = new THREE.Vector3();
 
     const gunInst = modelRegistry.spawn('shotgunAlone');
-    // En shotgun_alone.glb el cañón apunta a +X; rotamos -90° en Y para que apunte a +Z (lookAt)
+    // ModelRegistry alinea la base del modelo en y=0 (altura ~0.22m), así que bajamos -0.11m
+    // para que la empuñadura y el guardamano queden exactamente dentro de las palmas
     gunInst.group.rotation.set(0, -Math.PI / 2, 0);
-    gunInst.group.position.set(0, 0.02, 0.22);
+    gunInst.group.position.set(0, -0.11, 0.14);
 
     const wrapper = new THREE.Group();
     wrapper.add(gunInst.group);
     wrapper.visible = false;
     this.group.add(wrapper);
     this.gunMesh = wrapper;
+    this.gunLocalTarget = new THREE.Vector3();
+    this.gunWorldTarget = new THREE.Vector3();
   }
 
   updateGunTransform() {
@@ -101,8 +104,21 @@ export class CompanionAgent {
     this.rightHandBone.getWorldPosition(this.gunPosR);
     this.leftHandBone.getWorldPosition(this.gunPosL);
     const localR = this.group.worldToLocal(this.gunPosR.clone());
+    const localL = this.group.worldToLocal(this.gunPosL.clone());
     this.gunMesh.position.copy(localR);
-    this.gunMesh.lookAt(this.gunPosL);
+
+    // Solo usar la mano izquierda para apuntar si está claramente adelante (+Z) de la mano derecha;
+    // en animaciones de dos manos juntas (gunplay) ambas manos están casi en el mismo Z,
+    // así que apuntamos recto hacia adelante (+Z del personaje) para que nunca se voltee hacia atrás.
+    const dz = localL.z - localR.z;
+    if (dz > 0.18) {
+      this.gunWorldTarget.copy(this.gunPosL);
+    } else {
+      this.gunLocalTarget.set(localR.x * 0.65, localR.y + 0.03, localR.z + 1.0);
+      this.gunWorldTarget.copy(this.gunLocalTarget);
+      this.group.localToWorld(this.gunWorldTarget);
+    }
+    this.gunMesh.lookAt(this.gunWorldTarget);
   }
 
   reset() {
@@ -262,9 +278,11 @@ export class CompanionAgent {
         this.yaw += diff * Math.min(1, dt * 3);
       }
       this.position.y = getTerrainHeight(this.position.x, this.position.z);
+      if (this.gunMesh) this.gunMesh.visible = this.combatMode;
       this.group.position.copy(this.position);
       this.group.rotation.y = this.yaw;
-      updateCharacterAnimation(this.instance, { state: 'idle', time: this.animTime, dt });
+      updateCharacterAnimation(this.instance, { state: this.combatMode ? 'gunIdle' : 'idle', time: this.animTime, dt });
+      this.updateGunTransform();
       return;
     }
 

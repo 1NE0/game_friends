@@ -85,16 +85,22 @@ export function updateCharacterAnimation(instance, {
     }
 
     if (state === 'gunIdle') {
-      const gunClip = findBestClip(instance.actions, 'gunplay');
+      const gunClip =
+        findBestClip(instance.actions, 'strafeGun') ||
+        findBestClip(instance.actions, 'runGun') ||
+        findBestClip(instance.actions, 'gunplay');
       if (gunClip) {
         if (instance._activeAction !== gunClip || instance._activeState !== 'gunIdle') {
-          instance._activeAction?.fadeOut(0.15);
-          gunClip.reset().fadeIn(0.15).play();
+          if (instance._activeAction && instance._activeAction !== gunClip) {
+            instance._activeAction.stop();
+          }
+          gunClip.reset().setEffectiveWeight(1).play();
           instance._activeAction = gunClip;
           instance._activeState = 'gunIdle';
         }
+        gunClip.setEffectiveWeight(1);
         gunClip.paused = true;
-        gunClip.time = 0.04;
+        gunClip.time = 0.08;
         instance.mixer.update(0);
         return;
       }
@@ -105,11 +111,14 @@ export function updateCharacterAnimation(instance, {
         const crouchClip = findBestClip(instance.actions, 'crouchWalk');
         if (crouchClip) {
           if (instance._activeAction !== crouchClip) {
-            instance._activeAction?.fadeOut(0.15);
-            crouchClip.reset().fadeIn(0.15).play();
+            if (instance._activeAction && instance._activeAction !== crouchClip) {
+              instance._activeAction.stop();
+            }
+            crouchClip.reset().setEffectiveWeight(1).play();
             instance._activeAction = crouchClip;
             instance._activeState = 'crouch';
           }
+          crouchClip.setEffectiveWeight(1);
           crouchClip.paused = true;
           crouchClip.time = 0.08;
         }
