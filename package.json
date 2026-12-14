@@ -1,0 +1,18 @@
+{
+  "name": "villagorgona-3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Juego 3D de sigilo y rescate en Three.js ambientado en Villagorgona",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

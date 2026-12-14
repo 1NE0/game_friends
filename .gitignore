@@ -1,0 +1,12 @@
+.DS_Store
+Thumbs.db
+*.log
+dist/
+node_modules/
+.env
+# Archivos originales pesados ya optimizados a .glb
+public/models/hut/*.fbx
+public/models/palisade/*.fbx
+public/models/car/*.fbx
+public/models/car/*.png
+

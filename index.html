@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Villagorgona 3D — Rescate en la Selva</title>
+  <link rel="stylesheet" href="/src/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="game-container"></div>
+
+  <!-- HUD Principal -->
+  <div id="hud" class="hidden">
+    <div id="damage-vignette"></div>
+    <div id="top-bar">
+      <div id="objective-box" class="panel">
+        <div class="panel-label">OBJETIVO ACTUAL</div>
+        <div id="objective-text">Entra por el camino del bosque hacia Villagorgona</div>
+        <div id="sub-objective-text">Medicamentos: 0 / 4</div>
+        <div id="score-value" style="margin-top:4px;font-size:12px;font-weight:800;color:#facc15;">PUNTOS: 0</div>
+      </div>
+
+      <div id="zone-banner" class="panel">
+        <div id="zone-name">Carretera Principal</div>
+        <div id="zone-coords">Distancia a salida: 0m</div>
+      </div>
+
+      <div id="minimap-wrap" class="panel">
+        <canvas id="minimap" width="170" height="170"></canvas>
+        <div class="minimap-legend">
+          <span class="dot player"></span>Tú
+          <span class="dot med"></span>Med
+          <span class="dot friend"></span>Amigo
+          <span class="dot enemy"></span>Tribu
+        </div>
+      </div>
+    </div>
+
+    <!-- Indicador de Sigilo y Estado -->
+    <div id="stealth-center">
+      <div id="alert-badge" class="hidden">!</div>
+      <div id="hidden-badge" class="hidden">🌿 OCULTO EN ARBUSTO</div>
+      <div id="detection-bar-wrap" class="hidden">
+        <div class="detection-label">SOSPECHA DE LA TRIBU</div>
+        <div id="detection-bar-bg">
+          <div id="detection-bar-fill"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Prompt de Interacción -->
+    <div id="interact-prompt" class="hidden">
+      <span class="key-cap">E</span> <span id="interact-text">Interactuar</span>
+    </div>
+
+    <!-- Toast / Mensajes de Narrativa -->
+    <div id="story-toast" class="hidden"></div>
+
+    <!-- Barra Inferior -->
+    <div id="bottom-bar">
+      <div class="panel stat-panel">
+        <div class="stat-row">
+          <span>SALUD</span>
+          <div class="bar-bg"><div id="health-fill" class="bar-fill health"></div></div>
+          <span id="health-value">100</span>
+        </div>
+        <div class="stat-row">
+          <span>ENERGÍA</span>
+          <div class="bar-bg"><div id="stamina-fill" class="bar-fill stamina"></div></div>
+          <span id="stamina-value">100</span>
+        </div>
+        <div class="stat-row">
+          <span>RUIDO</span>
+          <div class="bar-bg"><div id="noise-fill" class="bar-fill noise"></div></div>
+          <span id="stance-label">DE PIE</span>
+        </div>
+        <div class="stat-row">
+          <span>PIEDRAS</span>
+          <div style="font-size:12px;color:#cbd5e1;">Recoger (E) / Tirar (F)</div>
+          <span id="rocks-value">2 / 5</span>
+        </div>
+      </div>
+
+      <div id="inventory-bar" class="panel">
+        <div class="inv-slot active empty" data-slot="0"><span class="slot-key">1</span><span class="slot-icon"></span><span class="slot-name">Vacío</span><span class="slot-count"></span></div>
+        <div class="inv-slot empty" data-slot="1"><span class="slot-key">2</span><span class="slot-icon"></span><span class="slot-name">Vacío</span><span class="slot-count"></span></div>
+        <div class="inv-slot empty" data-slot="2"><span class="slot-key">3</span><span class="slot-icon"></span><span class="slot-name">Vacío</span><span class="slot-count"></span></div>
+        <div class="inv-slot empty" data-slot="3"><span class="slot-key">4</span><span class="slot-icon"></span><span class="slot-name">Vacío</span><span class="slot-count"></span></div>
+        <div class="inv-slot empty" data-slot="4"><span class="slot-key">5</span><span class="slot-icon"></span><span class="slot-name">Vacío</span><span class="slot-count"></span></div>
+      </div>
+
+      <div id="friend-status-panel" class="panel hidden">
+        <div class="panel-label">JUANCHO (RAPTADO)</div>
+        <div id="friend-health-row" class="stat-row">
+          <span>ESTADO</span>
+          <div class="bar-bg"><div id="friend-health-fill" class="bar-fill friend"></div></div>
+          <span id="friend-state-text">Sedado</span>
+        </div>
+      </div>
+
+      <div class="panel controls-mini">
+        <span><b>WASD</b> Mover</span>
+        <span><b>Shift</b> Correr</span>
+        <span><b>C / Z</b> Sigilo</span>
+        <span><b>E</b> Interactuar</span>
+        <span><b>I</b> Inventario</span>
+        <span><b>F</b> Tirar piedra</span>
+        <span><b>R</b> Cargar / Recargar</span>
+        <span><b>G</b> Seguir / Esperar</span>
+        <span><b>L</b> Linterna</span>
+        <span><b>V</b> Cámara</span>
+        <span><b>P / Esc</b> Pausa</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mira central -->
+  <div id="crosshair" class="hidden"></div>
+
+  <!-- Pantalla de Inicio -->
+  <div id="start-screen" class="overlay">
+    <div class="modal-card">
+      <div class="badge">SIGILO • EXPLORACIÓN • RESCATE</div>
+      <h1>VILLAGORGONA</h1>
+      <p class="subtitle">
+        Eres <b>Sebas</b>. Acaban de llegar en carro a la carretera junto a <b>Brayan</b>, <b>Wiliam</b> y <b>Albeiro</b>. Su amigo <b>Juancho</b> fue raptado por su mujer y llevado a lo profundo de la aldea indígena <b>Villagorgona</b>.
+      </p>
+      <div class="mission-brief">
+        <div class="brief-item">🚗 <b>Inicio:</b> Dejan el carro parqueado en la carretera y entras en primera persona por el camino del bosque.</div>
+        <div class="brief-item">🪧 <b>Sigilo:</b> Cruza el letrero <i>VILLAGORGONA</i> agachado (<b>C</b>) y escóndete en los arbustos para que los indígenas no te ataquen.</div>
+        <div class="brief-item">💊 <b>Medicamentos:</b> Entra a las chozas y consigue los <b>4 medicamentos</b> ocultos para poder despertar a <b>Juancho</b>.</div>
+        <div class="brief-item">⚠️ <b>La Mujer:</b> Ella lo mantiene vigilado en el ranchón principal. Despiértalo y escóltalo de vuelta a la carretera.</div>
+      </div>
+      <button id="btn-start" class="primary-btn" disabled>CARGANDO...</button>
+      <div id="loading-wrap" class="loading-wrap">
+        <div class="loading-bar-bg">
+          <div id="loading-bar-fill" class="loading-bar-fill"></div>
+        </div>
+        <div id="loading-status" class="loading-note">Iniciando carga de recursos... 0%</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pantalla de Pausa -->
+  <div id="pause-screen" class="overlay hidden">
+    <div class="modal-card compact">
+      <h2>PAUSA</h2>
+      <p>Recuerda moverte agachado (<b>C</b>) entre arbustos cuando patrullen cerca.</p>
+      <button id="btn-resume" class="primary-btn">CONTINUAR</button>
+      <button id="btn-restart-pause" class="secondary-btn">REINICIAR MISIÓN</button>
+    </div>
+  </div>
+
+  <!-- Pantalla de Inventario (Tecla I) -->
+  <div id="inventory-modal" class="overlay hidden">
+    <div class="modal-card inv-modal">
+      <h2>MOCHILA E INVENTARIO</h2>
+      <p class="inv-hint">Arrastra los objetos hacia los slots <b>1 - 5</b> (clic derecho en un slot para vaciarlo)</p>
+      <div class="inv-section-label">OBJETOS DISPONIBLES</div>
+      <div id="backpack-grid" class="backpack-grid"></div>
+      <div class="inv-section-label">SLOTS RÁPIDOS (1 - 5)</div>
+      <div id="modal-hotbar-grid" class="modal-hotbar-grid"></div>
+      <button id="btn-close-inv" class="primary-btn" style="margin-top:16px;">CERRAR [I]</button>
+    </div>
+  </div>
+
+  <!-- Pantalla de Derrota -->
+  <div id="gameover-screen" class="overlay hidden">
+    <div class="modal-card compact danger">
+      <h2>¡TE DESCUBRIERON!</h2>
+      <p id="gameover-reason">Los guerreros de Villagorgona te interceptaron antes de completar el rescate.</p>
+      <button id="btn-retry" class="primary-btn">INTENTAR DE NUEVO</button>
+    </div>
+  </div>
+
+  <div id="intro-overlay" class="hidden">
+    <div class="intro-banner">EN CAMINO A VILLAGORGONA • BRAYAN (COPILOTO)</div>
+    <div style="display:flex;gap:12px;align-items:center;">
+      <button id="btn-continue-intro" class="primary-btn hidden" style="pointer-events:auto;width:auto;padding:12px 26px;">BAJARSE DEL CARRO [Espacio / Enter]</button>
+      <button id="btn-skip-intro" class="secondary-btn">Saltar Intro [Espacio]</button>
+    </div>
+  </div>
+
+  <!-- Pantalla de Victoria -->
+  <div id="victory-screen" class="overlay hidden">
+    <div class="modal-card compact success">
+      <h2>¡RESCATE COMPLETADO!</h2>
+      <p id="victory-stats">Lograste despertar a Juancho con los medicamentos y escapar juntos hasta el carro en la carretera.</p>
+      <button id="btn-play-again" class="primary-btn">JUGAR OTRA VEZ</button>
+    </div>
+  </div>
+
+  <div id="fade-curtain"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

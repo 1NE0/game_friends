@@ -1,0 +1,11 @@
+.git
+.github
+dist
+node_modules
+scripts
+serve.ps1
+*.log
+public/models/hut/*.fbx
+public/models/palisade/*.fbx
+public/models/car/*.fbx
+public/models/car/*.png

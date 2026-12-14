@@ -1,0 +1,369 @@
+import * as THREE from 'three';
+
+const ONE_SHOT_STATES = new Set(['throw', 'death', 'hit']);
+
+export function updateCharacterAnimation(instance, {
+  state = 'idle', // 'idle' | 'walk' | 'run' | 'crouch' | 'crouchWalk' | 'attack' | 'sleeping' | 'carried' | 'throw' | 'carryIdle' | 'carryRun' | 'death'
+  time = 0,
+  dt = 0.016,
+} = {}) {
+  if (instance.mixer) {
+    const keys = Object.keys(instance.actions);
+    const hasIdleClip = keys.some((k) => k.includes('idle') || k.includes('stand') || k.includes('breath'));
+    const hasCrouchClip = keys.some((k) => k.includes('crouch') || k.includes('sneak'));
+
+    if (state === 'sleeping' || state === 'carried') {
+      const idleClip = findBestClip(instance.actions, 'idle');
+      if (idleClip) {
+        if (!idleClip.isRunning()) idleClip.play();
+        idleClip.paused = true;
+        idleClip.time = 0.1;
+      }
+      instance.mixer.update(0);
+
+      if (instance.modelRoot) {
+        instance.modelRoot.rotation.x = -Math.PI / 2;
+        if (state === 'carried') {
+          // Centrar el torso/cadera frente al jugador y posar huesos como cuerpo cargado en brazos
+          instance.modelRoot.position.y = (instance.basePosY ?? 0) + 0.10;
+          instance.modelRoot.position.z = -0.82;
+          applyCarriedBonePose(instance.modelRoot, time);
+        } else {
+          instance.modelRoot.position.y = (instance.basePosY ?? 0) + 0.25;
+          instance.modelRoot.position.z = 0;
+        }
+      }
+      return;
+    }
+
+    if (state === 'death') {
+      instance._deathElapsed = (instance._deathElapsed ?? 0) + dt;
+      const tFall = Math.min(1, instance._deathElapsed / 0.75);
+      const ease = 1 - Math.pow(1 - tFall, 2);
+      instance.group.scale.y = 1.0;
+
+      if (instance.modelRoot) {
+        instance.modelRoot.rotation.x = -ease * (Math.PI / 2);
+        instance.modelRoot.position.y = (instance.basePosY ?? 0) + ease * 0.22;
+      }
+
+      const idleClip = findBestClip(instance.actions, 'idle');
+      if (idleClip) {
+        if (instance._activeAction !== idleClip || instance._activeState !== 'death') {
+          instance._activeAction?.fadeOut(0.1);
+          idleClip.reset().play();
+          instance._activeAction = idleClip;
+          instance._activeState = 'death';
+        }
+        idleClip.paused = true;
+        idleClip.time = 0.08;
+      }
+      instance.mixer.update(0);
+      return;
+    }
+
+    instance._deathElapsed = 0;
+    if (instance.modelRoot) {
+      instance.modelRoot.rotation.x = 0;
+      instance.modelRoot.position.y = instance.basePosY ?? 0;
+      instance.modelRoot.position.z = 0;
+    }
+
+    if (state === 'carryIdle') {
+      const carry = findBestClip(instance.actions, 'carryRun');
+      if (carry) {
+        if (instance._activeAction !== carry) {
+          instance._activeAction?.fadeOut(0.15);
+          carry.reset().fadeIn(0.15).play();
+          instance._activeAction = carry;
+        }
+        carry.paused = true;
+        carry.time = 0.08;
+      }
+      instance.mixer.update(0);
+      return;
+    }
+
+    if (state === 'gunIdle') {
+      const gunClip = findBestClip(instance.actions, 'gunplay');
+      if (gunClip) {
+        if (instance._activeAction !== gunClip || instance._activeState !== 'gunIdle') {
+          instance._activeAction?.fadeOut(0.15);
+          gunClip.reset().fadeIn(0.15).play();
+          instance._activeAction = gunClip;
+          instance._activeState = 'gunIdle';
+        }
+        gunClip.paused = true;
+        gunClip.time = 0.04;
+        instance.mixer.update(0);
+        return;
+      }
+    }
+
+    if (state === 'crouch') {
+      if (hasCrouchClip) {
+        const crouchClip = findBestClip(instance.actions, 'crouchWalk');
+        if (crouchClip) {
+          if (instance._activeAction !== crouchClip) {
+            instance._activeAction?.fadeOut(0.15);
+            crouchClip.reset().fadeIn(0.15).play();
+            instance._activeAction = crouchClip;
+            instance._activeState = 'crouch';
+          }
+          crouchClip.paused = true;
+          crouchClip.time = 0.08;
+        }
+        instance.mixer.update(0);
+        instance.group.scale.y = 1.0;
+        return;
+      }
+    }
+
+    if ((state === 'idle' || state === 'crouch') && !hasIdleClip && keys.length > 0) {
+      const action = instance._activeAction || instance.actions[keys[0]];
+      if (action) {
+        if (!action.isRunning()) action.play();
+        action.paused = true;
+        action.time = 0.15;
+        instance._activeAction = action;
+      }
+      instance.mixer.update(0);
+    } else {
+      const desired = findBestClip(instance.actions, state);
+      if (desired) {
+        const isOneShot = ONE_SHOT_STATES.has(state);
+        desired.paused = false;
+        desired.timeScale =
+          state === 'run' ? 1.15 :
+          state === 'carryRun' ? 1.1 :
+          state === 'crouchWalk' ? 1.0 :
+          state === 'throw' ? 1.25 :
+          state === 'death' ? 1.0 :
+          state === 'attack' ? 1.4 : 1.0;
+
+        if (isOneShot) {
+          desired.setLoop(THREE.LoopOnce, 1);
+          desired.clampWhenFinished = true;
+        } else {
+          desired.setLoop(THREE.LoopRepeat, Infinity);
+          desired.clampWhenFinished = false;
+        }
+
+        if (instance._activeAction !== desired || instance._activeState !== state) {
+          if (instance._activeAction && instance._activeAction !== desired) {
+            instance._activeAction.fadeOut(0.15);
+          }
+          desired.reset().fadeIn(0.15).play();
+          instance._activeAction = desired;
+          instance._activeState = state;
+        } else if (!desired.isRunning() && !isOneShot) {
+          desired.play();
+        }
+      }
+      instance.mixer.update(dt);
+    }
+
+    if (instance.modelRoot && !hasCrouchClip) {
+      const isCrouching = state === 'crouch' || state === 'crouchWalk';
+      instance.group.scale.y = isCrouching ? 0.78 : 1.0;
+    } else {
+      instance.group.scale.y = 1.0;
+    }
+    return;
+  }
+
+  // Animación procedural de respaldo
+  const rig = instance.rig;
+  if (!rig) return;
+
+  const { bodyPivot, torso, headGroup, leftArmPivot, rightArmPivot, leftLegPivot, rightLegPivot } = rig;
+
+  if (state === 'sleeping' || state === 'death') {
+    bodyPivot.position.set(0, 0.25, 0);
+    bodyPivot.rotation.set(-Math.PI / 2, 0, 0);
+    leftArmPivot.rotation.set(0.1, 0, -0.25);
+    rightArmPivot.rotation.set(0.1, 0, 0.25);
+    leftLegPivot.rotation.set(0, 0, 0);
+    rightLegPivot.rotation.set(0, 0, 0);
+    return;
+  }
+
+  bodyPivot.rotation.set(0, 0, 0);
+
+  if (state === 'crouch' || state === 'crouchWalk') {
+    bodyPivot.position.y = -0.32;
+    torso.rotation.x = 0.28;
+    headGroup.rotation.x = -0.15;
+  } else {
+    bodyPivot.position.y = 0;
+    torso.rotation.x = state === 'run' ? 0.16 : 0;
+    headGroup.rotation.x = 0;
+  }
+
+  if (state === 'attack' || state === 'throw') {
+    const swing = Math.sin(time * 14) * 0.9;
+    rightArmPivot.rotation.x = -1.2 + swing;
+    leftArmPivot.rotation.x = 0.3;
+    leftLegPivot.rotation.x = 0.25;
+    rightLegPivot.rotation.x = -0.25;
+    return;
+  }
+
+  if (state === 'idle' || state === 'crouch' || state === 'carryIdle') {
+    const breath = Math.sin(time * 2.2) * 0.03;
+    leftArmPivot.rotation.x = state === 'carryIdle' ? -1.1 : breath;
+    rightArmPivot.rotation.x = state === 'carryIdle' ? -1.1 : -breath;
+    leftLegPivot.rotation.x = 0;
+    rightLegPivot.rotation.x = 0;
+    return;
+  }
+
+  const speed = state === 'run' || state === 'carryRun' ? 12 : state === 'crouchWalk' ? 6 : 8.5;
+  const amp = state === 'run' || state === 'carryRun' ? 0.85 : state === 'crouchWalk' ? 0.38 : 0.58;
+  const phase = time * speed;
+
+  leftLegPivot.rotation.x = Math.sin(phase) * amp;
+  rightLegPivot.rotation.x = -Math.sin(phase) * amp;
+  leftArmPivot.rotation.x = state === 'carryRun' ? -1.1 : -Math.sin(phase) * amp * 0.75;
+  rightArmPivot.rotation.x = state === 'carryRun' ? -1.1 : Math.sin(phase) * amp * 0.75;
+}
+
+function findBestClip(actions, state) {
+  const keys = Object.keys(actions);
+  if (keys.length === 0) return null;
+
+  const aliases = {
+    idle: ['idle', 'stand', 'breath'],
+    walk: ['walk', 'move', 'mixamo'],
+    run: ['run', 'sprint', 'walk', 'mixamo'],
+    crouch: ['crouchwalk', 'crouch', 'sneak', 'idle'],
+    crouchWalk: ['crouchwalk', 'sneak', 'crouch', 'walk', 'mixamo'],
+    attack: ['attack', 'golpe', 'hit', 'slash', 'run'],
+    combatIdle: ['combatidle', 'idle_pelea', 'idle'],
+    hit: ['hit', 'recibir_golpe', 'idle'],
+    sleeping: ['sleep', 'lie', 'down', 'idle'],
+    throw: ['throw', 'launch_rock', 'launch'],
+    gunplay: ['gunplay', 'throw', 'idle'],
+    runGun: ['rungun', 'run'],
+    strafeGun: ['strafegun', 'rungun', 'walk'],
+    sitting: ['sitting', 'idle'],
+    sitWilliam: ['sitwilliam', 'sitting', 'idle'],
+    sitAlbeiro: ['sitalbeiro', 'sitting', 'idle'],
+    carryRun: ['carryrun', 'run_carry', 'carry'],
+    carryIdle: ['carryrun', 'run_carry', 'carry'],
+    death: ['death', 'die'],
+  };
+
+  const terms = aliases[state] ?? ['idle'];
+  for (const term of terms) {
+    const exact = keys.find((k) => k === term);
+    if (exact) return actions[exact];
+  }
+  for (const term of terms) {
+    const match = keys.find((k) => k.includes(term));
+    if (match) return actions[match];
+  }
+  return actions[keys[0]];
+}
+
+const _carryEuler = new THREE.Euler();
+const _carryQuat = new THREE.Quaternion();
+
+function applyCarriedBonePose(modelRoot, time = 0) {
+  const sway = Math.sin(time * 2.4) * 0.045;
+  modelRoot.traverse((obj) => {
+    if (!obj.isBone) return;
+    const bn = (obj.name || '').replace(/^mixamorig\d*:?/i, '').toLowerCase();
+
+    let rx = 0;
+    let ry = 0;
+    let rz = 0;
+    if (bn === 'spine' || bn === 'spine1' || bn === 'spine2') {
+      rx = 0.14;
+    } else if (bn === 'neck') {
+      rx = 0.14;
+      ry = 0.12;
+    } else if (bn === 'head') {
+      rx = 0.18;
+      ry = 0.18;
+      rz = 0.12 + sway * 0.4;
+    } else if (bn === 'leftarm') {
+      rx = 0.35;
+      rz = 0.45 + sway;
+    } else if (bn === 'rightarm') {
+      rx = 0.35;
+      rz = -0.45 - sway;
+    } else if (bn === 'leftforearm' || bn === 'rightforearm') {
+      rx = 0.55;
+    } else if (bn === 'leftupleg') {
+      rx = -0.42;
+      rz = 0.08;
+    } else if (bn === 'rightupleg') {
+      rx = -0.48;
+      rz = -0.08;
+    } else if (bn === 'leftleg' || bn === 'rightleg') {
+      rx = 0.85 + sway;
+    } else {
+      return;
+    }
+
+    _carryEuler.set(rx, ry, rz, 'XYZ');
+    _carryQuat.setFromEuler(_carryEuler);
+    obj.quaternion.multiply(_carryQuat);
+  });
+}
+
+let _sharedSpeakTexture = null;
+
+export function createSpeakingSprite() {
+  if (!_sharedSpeakTexture) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+
+    // Fondo circular estilo HUD de juego
+    ctx.beginPath();
+    ctx.arc(64, 64, 54, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(10, 24, 15, 0.88)';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#4ade80';
+    ctx.stroke();
+
+    // Ícono de altavoz + ondas de sonido (estilo Lucide volume-2)
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.moveTo(30, 52);
+    ctx.lineTo(44, 52);
+    ctx.lineTo(62, 36);
+    ctx.lineTo(62, 92);
+    ctx.lineTo(44, 76);
+    ctx.lineTo(30, 76);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#4ade80';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(66, 64, 14, -0.7, 0.7);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(66, 64, 26, -0.75, 0.75);
+    ctx.stroke();
+
+    _sharedSpeakTexture = new THREE.CanvasTexture(canvas);
+    _sharedSpeakTexture.colorSpace = THREE.SRGBColorSpace;
+  }
+
+  const mat = new THREE.SpriteMaterial({
+    map: _sharedSpeakTexture,
+    transparent: true,
+    depthTest: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.42, 0.42, 1);
+  sprite.visible = false;
+  return sprite;
+}
