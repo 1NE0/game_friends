@@ -143,7 +143,7 @@ export class MazeWorldBuilder {
     const moon = new THREE.DirectionalLight(0x475569, 0.22);
     moon.position.set(45, 75, 35);
     moon.castShadow = true;
-    moon.shadow.mapSize.set(1024, 1024);
+    moon.shadow.mapSize.set(512, 512);
     moon.shadow.camera.near = 10;
     moon.shadow.camera.far = 200;
     moon.shadow.camera.left = -95;

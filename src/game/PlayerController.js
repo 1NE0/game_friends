@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
 import { getTerrainHeight, WORLD_BOUNDS } from '../world/WorldBuilder.js';
-import { updateCharacterAnimation } from './AnimationHelper.js';
+import { attachShotgunToGroup, updateCharacterAnimation, updateGroupGunTransform } from './AnimationHelper.js';
 import { soundSystem } from '../core/SoundSystem.js';
 
 const COLLIDER_GRID_CACHE = new WeakMap();
@@ -64,6 +64,7 @@ export class PlayerController {
     this.instance = modelRegistry.spawn('player');
     this.group = this.instance.group;
     this.scene.add(this.group);
+    this.thirdPersonGunData = attachShotgunToGroup(this.group, modelRegistry);
 
     this.rightHandBone = null;
     this.group.traverse((obj) => {
@@ -146,6 +147,9 @@ export class PlayerController {
     this.modelKey = 'player';
     this.stepTimer = 0;
     this.keys = new Set();
+    this.canRotateCamera = () => true;
+    this._lastMouseX = null;
+    this._lastMouseY = null;
 
     this.camPosSmooth = new THREE.Vector3();
     this.camLookSmooth = new THREE.Vector3();
@@ -176,15 +180,48 @@ export class PlayerController {
     });
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this._lastMouseX = null;
+      this._lastMouseY = null;
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) this.keys.clear();
+      if (document.hidden) {
+        this.keys.clear();
+        this._lastMouseX = null;
+        this._lastMouseY = null;
+      }
+    });
+    document.addEventListener('pointerlockchange', () => {
+      this._lastMouseX = null;
+      this._lastMouseY = null;
+    });
+    window.addEventListener('mousedown', (e) => {
+      this._lastMouseX = e.clientX;
+      this._lastMouseY = e.clientY;
     });
 
     document.addEventListener('mousemove', (e) => {
-      if (document.pointerLockElement !== document.body) return;
-      this.yaw -= e.movementX * 0.0024;
-      this.pitch = THREE.MathUtils.clamp(this.pitch + e.movementY * 0.002, -0.45, 0.9);
+      if (document.pointerLockElement === document.body) {
+        this.yaw -= e.movementX * 0.0024;
+        this.pitch = THREE.MathUtils.clamp(this.pitch + e.movementY * 0.002, -0.45, 0.9);
+        return;
+      }
+      if (!this.canRotateCamera?.()) {
+        this._lastMouseX = e.clientX;
+        this._lastMouseY = e.clientY;
+        return;
+      }
+      let dx = e.movementX || 0;
+      let dy = e.movementY || 0;
+      if (dx === 0 && dy === 0 && this._lastMouseX !== null && this._lastMouseY !== null) {
+        dx = e.clientX - this._lastMouseX;
+        dy = e.clientY - this._lastMouseY;
+      }
+      this._lastMouseX = e.clientX;
+      this._lastMouseY = e.clientY;
+      dx = THREE.MathUtils.clamp(dx, -45, 45);
+      dy = THREE.MathUtils.clamp(dy, -45, 45);
+      this.yaw -= dx * 0.0032;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.0024, -0.45, 0.9);
     });
 
     window.addEventListener('wheel', (e) => {
@@ -204,6 +241,7 @@ export class PlayerController {
       this.group = this.instance.group;
       this.group.visible = !this.firstPerson;
       this.scene.add(this.group);
+      this.thirdPersonGunData = attachShotgunToGroup(this.group, modelRegistry);
       this.modelKey = modelKey;
       this.rightHandBone = null;
       this.group.traverse((obj) => {
@@ -399,13 +437,21 @@ export class PlayerController {
     const accelAlpha = 1 - Math.exp(-(isMoving ? 13 : 16) * dt);
     this.velocity.lerp(targetVel, accelAlpha);
 
+    const hasGunOut = !this.isDog && this.hasShotgun && this.getEquippedItem() === 'shotgun';
+    const forwardInput = isMoving ? move.dot(forward) : 0;
+    const forwardVel = this.velocity.dot(forward);
+    const movingBackward = isMoving ? forwardInput < -0.1 : forwardVel < -0.35;
+
     const speedNow = this.velocity.length();
     if (speedNow > 0.08) {
       this.position.addScaledVector(this.velocity, dt);
       resolveCircleCollisions(this.position, this.radius, this.world.colliders);
 
-      // Rotación suave del personaje hacia la dirección de movimiento
-      const targetAngle = Math.atan2(this.velocity.x, this.velocity.z);
+      // En 1ª persona, con arma, cargando o retrocediendo mantenemos el frente hacia donde mira el jugador
+      const keepLookFacing = this.firstPerson || this.carryingFriend || hasGunOut || movingBackward;
+      const targetAngle = keepLookFacing
+        ? this.yaw + Math.PI
+        : Math.atan2(this.velocity.x, this.velocity.z);
       const diff = Math.atan2(Math.sin(targetAngle - this.group.rotation.y), Math.cos(targetAngle - this.group.rotation.y));
       this.group.rotation.y += diff * (1 - Math.exp(-12 * dt));
 
@@ -464,26 +510,31 @@ export class PlayerController {
     this.noiseRadius = THREE.MathUtils.lerp(this.noiseRadius, targetNoiseRadius, dt * 10);
 
     // Animación
-    const hasGunOut = !this.isDog && this.hasShotgun && this.getEquippedItem() === 'shotgun';
     let animState = 'idle';
     if (this.dead) animState = 'death';
     else if (this.isDog) {
       if (this.barkTimer > 0) animState = 'bark';
       else if (this.crouching) animState = 'sit';
-      else if (this.sprinting && isMoving) animState = 'run';
-      else if (isMoving) animState = 'walk';
+      else if (this.sprinting && isMoving) animState = movingBackward ? 'runBack' : 'run';
+      else if (isMoving) animState = movingBackward ? 'walkBack' : 'walk';
       else animState = 'idle';
     }
     else if (this.throwTimer > 0) animState = 'throw';
-    else if (this.carryingFriend) animState = isMoving ? 'carryRun' : 'carryIdle';
+    else if (this.carryingFriend) animState = isMoving ? (movingBackward ? 'carryRunBack' : 'carryRun') : 'carryIdle';
     else if (hasGunOut && this.shotgunShootTimer > 0) animState = 'gunplay';
-    else if (hasGunOut) animState = isMoving ? 'runGun' : 'gunIdle';
-    else if (this.crouching) animState = isMoving ? 'crouchWalk' : 'crouch';
-    else if (this.sprinting) animState = 'run';
-    else if (isMoving) animState = 'walk';
+    else if (hasGunOut) animState = isMoving ? (movingBackward ? 'runGunBack' : 'runGun') : 'gunIdle';
+    else if (this.crouching) animState = isMoving ? (movingBackward ? 'crouchWalkBack' : 'crouchWalk') : 'crouch';
+    else if (this.sprinting) animState = movingBackward ? 'runBack' : 'run';
+    else if (isMoving) animState = movingBackward ? 'walkBack' : 'walk';
 
     updateCharacterAnimation(this.instance, { state: animState, time: this.animTime, dt });
     this.currentAnimState = animState;
+    if (this.thirdPersonGunData?.wrapper) {
+      this.thirdPersonGunData.wrapper.visible = !this.firstPerson && !this.isDog && hasGunOut && !this.carryingFriend && !this.dead;
+      if (this.thirdPersonGunData.wrapper.visible) {
+        updateGroupGunTransform(this.group, this.thirdPersonGunData);
+      }
+    }
     this.updateShotgunView(dt);
     this.updateCamera(dt);
   }

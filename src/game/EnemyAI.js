@@ -4,24 +4,31 @@ import { getTerrainHeight, WORLD_BOUNDS } from '../world/WorldBuilder.js';
 import { getColliderGrid, resolveCircleCollisions } from './PlayerController.js';
 import { updateCharacterAnimation } from './AnimationHelper.js';
 import { soundSystem } from '../core/SoundSystem.js';
-import { createPathState, getNextPathWaypoint } from './Pathfinding.js';
+import { createPathState, getNextPathWaypoint, isLineBlockedInGrid } from './Pathfinding.js';
+
+const _alertMatCache = new Map();
 
 function createAlertSprite(text, color) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  ctx.font = 'bold 90px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.lineWidth = 10;
-  ctx.strokeStyle = '#000000';
-  ctx.strokeText(text, 64, 64);
-  ctx.fillStyle = color;
-  ctx.fillText(text, 64, 64);
+  const key = `${text}|${color}`;
+  let mat = _alertMatCache.get(key);
+  if (!mat) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    ctx.font = 'bold 90px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#000000';
+    ctx.strokeText(text, 64, 64);
+    ctx.fillStyle = color;
+    ctx.fillText(text, 64, 64);
 
-  const tex = new THREE.CanvasTexture(canvas);
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+    const tex = new THREE.CanvasTexture(canvas);
+    mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+    _alertMatCache.set(key, mat);
+  }
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(0.85, 0.85, 1);
   sprite.position.y = 2.45;
@@ -183,6 +190,8 @@ export class EnemyAgent {
     this.investigateTarget = new THREE.Vector3();
     this.animTime = Math.random() * 10;
     this.pathState = createPathState();
+    this.actionSeq = 0;
+    this.lastMoveRatio = 1;
 
     this.reset();
   }
@@ -245,6 +254,7 @@ export class EnemyAgent {
     this.hpBarFill.position.x = -(1 - pct) * 0.455;
     this.hpBarFill.material.color.setHex(pct > 0.55 ? 0x22c55e : pct > 0.28 ? 0xfacc15 : 0xef4444);
     this.hitTimer = 0.45;
+    this.actionSeq++;
     this.attackImpactTimer = 0;
     this.pendingAttackTarget = null;
     this.state = 'ALERT';
@@ -312,6 +322,7 @@ export class EnemyAgent {
   triggerHitStagger(fromPos) {
     soundSystem.playEnemyHit({ isBoss: this.isBoss, isTransformed: this.isTransformed, pos: this.position });
     this.hitTimer = 0.75;
+    this.actionSeq++;
     this.stunTimer = 4.0;
     this.state = 'SEARCH';
     this.searchTimer = 4.5;
@@ -397,7 +408,7 @@ export class EnemyAgent {
     return best;
   }
 
-  update(dt, player, companions = [], friend = null, onBossAttacked, onCompanionKilled, onFriendAttacked) {
+  update(dt, player, companions = [], friend = null, onBossAttacked, onCompanionKilled, onFriendAttacked, onRemoteAttacked, allEnemies = []) {
     this.animTime += dt;
     if (this.hpBarGroup && this.hpBarGroup.visible && !this.dead) {
       this.hpBarGroup.lookAt(player.position.x, this.position.y + 2.1, player.position.z);
@@ -406,8 +417,8 @@ export class EnemyAgent {
       this.currentAnimState = 'death';
       this.group.position.copy(this.position);
       const distSq = (this.position.x - player.position.x) ** 2 + (this.position.z - player.position.z) ** 2;
-      this.group.visible = distSq <= 95 * 95;
-      if (this.group.visible) {
+      this.group.visible = distSq <= 75 * 75;
+      if (this.group.visible && (this.instance?._deathElapsed ?? 0) < 0.9) {
         updateCharacterAnimation(this.instance, { state: 'death', time: this.animTime, dt });
       }
       return;
@@ -449,6 +460,8 @@ export class EnemyAgent {
             if (res === 'DEAD' && onCompanionKilled) {
               onCompanionKilled(hitTarget.name);
             }
+          } else if (hitTarget?.id && onRemoteAttacked) {
+            onRemoteAttacked(hitTarget.id, this.damage, this.isBoss);
           }
         }
       }
@@ -460,7 +473,7 @@ export class EnemyAgent {
       const distSq = (this.position.x - player.position.x) ** 2 + (this.position.z - player.position.z) ** 2;
       this.group.visible = distSq <= 95 * 95;
       if (this.group.visible) {
-        updateCharacterAnimation(this.instance, { state: 'hit', time: this.animTime, dt });
+        updateCharacterAnimation(this.instance, { state: 'hit', time: this.animTime, dt, actionToken: this.actionSeq });
       }
       return;
     }
@@ -496,6 +509,7 @@ export class EnemyAgent {
     // sin gastar CPU en raycasts de sigilo contra 500+ colliders cada frame
     const hordeActive = this.isTransformed && friend && friend.state === 'FOLLOWING' && friend.alive;
     const prevState = this.state;
+    let det = this.lastDet;
 
     if (hordeActive) {
       this.state = 'ALERT';
@@ -512,7 +526,7 @@ export class EnemyAgent {
         this.detectTimer = 0.12;
         this.lastDet = this.detectBestTarget(player, companions, friend);
       }
-      const det = this.lastDet;
+      det = this.lastDet;
 
       if (det.seen || det.heard) {
         // Solo actualiza última posición conocida mientras lo ve o lo oye
@@ -574,7 +588,7 @@ export class EnemyAgent {
     let moveState = 'idle';
 
     if (this.state === 'ALERT') {
-      const targetPos = det.seen ? det.target.position : this.investigateTarget;
+      const targetPos = hordeActive ? this.investigateTarget : (det?.seen ? det.target.position : this.investigateTarget);
       const dx = targetPos.x - this.position.x;
       const dz = targetPos.z - this.position.z;
       const dist = Math.hypot(dx, dz);
@@ -598,6 +612,7 @@ export class EnemyAgent {
         if (this.spellCooldown <= 0) {
           this.spellCooldown = 3.4;
           this.attackAnimTimer = 0.72;
+          this.actionSeq++;
           const castTarget = this.activeTarget;
           const doTransform = Math.random() < 0.45 && typeof castTarget.transformToDog === 'function';
           soundSystem.playWitchSpell(doTransform, this.position);
@@ -633,20 +648,26 @@ export class EnemyAgent {
           }
         }
         moveState = this.attackAnimTimer > 0 ? 'skill' : 'combatIdle';
-      } else if ((dist <= 2.35 || (this.attackAnimTimer > 0 && !this.isWitch)) && (hordeActive || this.state === 'ALERT') && this.activeTarget) {
-        const hitTarget = this.activeTarget;
-        this.faceDirection(dx, dz, dt * 12);
-        if (this.attackCooldown <= 0 && dist <= 2.35) {
-          this.attackCooldown = this.isBoss ? 1.15 : 1.35;
-          this.attackAnimTimer = 0.78;
-          // El daño se aplica a los 0.30s cuando el puño/garra alcanza al objetivo
-          this.attackImpactTimer = 0.30;
-          this.pendingAttackTarget = hitTarget;
-        }
-        moveState = this.attackAnimTimer > 0 ? 'attack' : 'combatIdle';
       } else {
-        this.moveToward(targetPos, this.chaseSpeed, dt);
-        moveState = 'run';
+        const inAttackRange = dist <= 2.3 || (this.currentAnimState === 'combatIdle' && dist <= 2.75);
+        if ((inAttackRange || (this.attackAnimTimer > 0 && !this.isWitch)) && (hordeActive || this.state === 'ALERT') && this.activeTarget) {
+          const hitTarget = this.activeTarget;
+          this.faceDirection(dx, dz, dt * 12);
+          if (this.attackCooldown <= 0 && dist <= 2.3) {
+            const atkClip = this.instance?.actions?.attack?.getClip?.();
+            const playDur = THREE.MathUtils.clamp((atkClip?.duration ?? 0.9) / 1.25, 0.55, 1.15);
+            this.attackCooldown = this.isBoss ? 1.15 : 1.35;
+            this.attackAnimTimer = playDur;
+            // El daño se aplica sincronizado con el impacto del golpe (~38% de la animación)
+            this.attackImpactTimer = playDur * 0.38;
+            this.pendingAttackTarget = hitTarget;
+            this.actionSeq++;
+          }
+          moveState = this.attackAnimTimer > 0 ? 'attack' : 'combatIdle';
+        } else {
+          this.moveToward(targetPos, this.chaseSpeed, dt);
+          moveState = 'run';
+        }
       }
     } else if (this.state === 'SEARCH' || this.state === 'SUSPICIOUS') {
       const dx = this.investigateTarget.x - this.position.x;
@@ -684,6 +705,21 @@ export class EnemyAgent {
       }
     }
 
+    // Separación suave entre enemigos cercanos para evitar atorar entradas/casas
+    for (let i = 0; i < allEnemies.length; i++) {
+      const other = allEnemies[i];
+      if (!other || other === this || other.dead) continue;
+      const ex = this.position.x - other.position.x;
+      const ez = this.position.z - other.position.z;
+      const edSq = ex * ex + ez * ez;
+      if (edSq > 0.0001 && edSq < 1.05 * 1.05) {
+        const ed = Math.sqrt(edSq);
+        const push = (1.05 - ed) * 0.45;
+        this.position.x += (ex / ed) * push;
+        this.position.z += (ez / ed) * push;
+      }
+    }
+
     // Mantener margen de combate para que el enemigo no se meta encima de la cámara/cuerpo
     const minSpacing = 1.45;
     const actors = [player, ...companions.filter((c) => c.alive)];
@@ -707,18 +743,29 @@ export class EnemyAgent {
     const isVisible = distSq <= 68 * 68;
     this.group.visible = isVisible;
     if (isVisible) {
-      updateCharacterAnimation(this.instance, { state: moveState, time: this.animTime, dt });
+      updateCharacterAnimation(this.instance, {
+        state: moveState,
+        time: this.animTime,
+        dt,
+        actionToken: this.actionSeq,
+        speedScale: moveState === 'run' || moveState === 'walk' ? Math.max(0.45, this.lastMoveRatio) : 1,
+      });
     }
   }
 
   moveToward(target, speed, dt) {
     const directDist = Math.hypot(target.x - this.position.x, target.z - this.position.z);
-    if (directDist < 0.01) return;
+    if (directDist < 0.01) {
+      this.lastMoveRatio = 1;
+      return;
+    }
 
-    const waypoint =
-      directDist > 1.6
-        ? getNextPathWaypoint(this.position, target, this.world.colliders, this.pathState, dt)
-        : target;
+    const needNav =
+      directDist > 1.6 ||
+      isLineBlockedInGrid(this.position.x, this.position.z, target.x, target.z, this.world.colliders);
+    const waypoint = needNav
+      ? getNextPathWaypoint(this.position, target, this.world.colliders, this.pathState, dt)
+      : target;
 
     const dx = waypoint.x - this.position.x;
     const dz = waypoint.z - this.position.z;
@@ -762,10 +809,12 @@ export class EnemyAgent {
       }
       this.position.x = bestX;
       this.position.z = bestZ;
+      this.lastMoveRatio = Math.min(1, bestMove / stepDist);
       this.faceDirection(Math.sin(bestAng), Math.cos(bestAng), dt * 9);
       return;
     }
 
+    this.lastMoveRatio = stepDist > 0.002 ? Math.min(1, moved / stepDist) : 1;
     this.faceDirection(dx, dz, dt * 9);
   }
 

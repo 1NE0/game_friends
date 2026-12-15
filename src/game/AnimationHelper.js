@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 
-const ONE_SHOT_STATES = new Set(['throw', 'death', 'hit', 'skill', 'bark']);
+const ONE_SHOT_STATES = new Set(['throw', 'death', 'hit', 'skill', 'bark', 'attack']);
 
 export function updateCharacterAnimation(instance, {
   state = 'idle', // 'idle' | 'walk' | 'run' | 'crouch' | 'crouchWalk' | 'attack' | 'sleeping' | 'carried' | 'throw' | 'carryIdle' | 'carryRun' | 'death'
   time = 0,
   dt = 0.016,
+  actionToken = null,
+  speedScale = 1,
 } = {}) {
   if (instance.mixer) {
     const keys = Object.keys(instance.actions);
@@ -141,14 +143,20 @@ export function updateCharacterAnimation(instance, {
       const desired = findBestClip(instance.actions, state);
       if (desired) {
         const isOneShot = ONE_SHOT_STATES.has(state);
+        const isBack = state.endsWith('Back');
+        const baseState = isBack ? state.slice(0, -4) : state;
         desired.paused = false;
-        desired.timeScale =
-          state === 'run' ? (instance.actions?.run ? 1.15 : 1.45) :
-          state === 'carryRun' ? 1.1 :
-          state === 'crouchWalk' ? 1.0 :
-          state === 'throw' ? 1.25 :
-          state === 'death' ? 1.0 :
-          state === 'attack' || state === 'skill' ? 1.35 : 1.0;
+        const baseScale =
+          baseState === 'run' ? (instance.actions?.run ? 1.15 : 1.45) :
+          baseState === 'carryRun' ? 1.1 :
+          baseState === 'crouchWalk' ? 1.0 :
+          baseState === 'runGun' ? 1.05 :
+          baseState === 'throw' ? 1.25 :
+          baseState === 'death' ? 1.0 :
+          baseState === 'attack' || baseState === 'skill' ? 1.25 : 1.0;
+        const motionScale =
+          (baseState === 'walk' || baseState === 'run') ? THREE.MathUtils.clamp(speedScale, 0.4, 1.2) : 1;
+        desired.timeScale = (isBack ? -baseScale : baseScale) * motionScale;
 
         if (isOneShot) {
           desired.setLoop(THREE.LoopOnce, 1);
@@ -158,14 +166,20 @@ export function updateCharacterAnimation(instance, {
           desired.clampWhenFinished = false;
         }
 
-        if (instance._activeAction !== desired || instance._activeState !== state) {
+        const tokenChanged = isOneShot && actionToken !== null && instance._activeToken !== actionToken;
+        if (instance._activeAction !== desired || instance._activeState !== state || tokenChanged) {
           const fadeDur = (state === 'attack' || state === 'hit') ? 0.08 : 0.15;
           if (instance._activeAction && instance._activeAction !== desired) {
             instance._activeAction.fadeOut(fadeDur);
+            desired.reset().fadeIn(fadeDur).play();
+          } else {
+            // Mismo clip (ej. gunIdle -> strafeGun o golpe repetido): evitar fadeIn para no mostrar T-pose
+            if (isOneShot) desired.reset();
+            desired.setEffectiveWeight(1).play();
           }
-          desired.reset().fadeIn(fadeDur).play();
           instance._activeAction = desired;
           instance._activeState = state;
+          instance._activeToken = actionToken;
         } else if (!desired.isRunning() && !isOneShot) {
           desired.play();
         }
@@ -204,12 +218,14 @@ export function updateCharacterAnimation(instance, {
       frLeg.rotation.x = 0;
       blLeg.rotation.x = 0;
       brLeg.rotation.x = 0;
-    } else if (state === 'run' || state === 'walk') {
-      const freq = state === 'run' ? 16 : 9;
-      const amp = state === 'run' ? 0.72 : 0.42;
-      const p = time * freq;
-      bodyPivot.position.y = 0.38 + Math.abs(Math.sin(p)) * (state === 'run' ? 0.06 : 0.02);
-      bodyPivot.rotation.x = Math.cos(p) * (state === 'run' ? 0.09 : 0.03);
+    } else if (state === 'run' || state === 'walk' || state === 'runBack' || state === 'walkBack') {
+      const isBack = state.endsWith('Back');
+      const isRun = state.startsWith('run');
+      const freq = isRun ? 16 : 9;
+      const amp = isRun ? 0.72 : 0.42;
+      const p = (isBack ? -time : time) * freq;
+      bodyPivot.position.y = 0.38 + Math.abs(Math.sin(p)) * (isRun ? 0.06 : 0.02);
+      bodyPivot.rotation.x = Math.cos(p) * (isRun ? 0.09 : 0.03);
       headPivot.rotation.x = 0.05;
       jawPivot.rotation.x = 0.12;
       flLeg.rotation.x = Math.sin(p) * amp;
@@ -247,17 +263,20 @@ export function updateCharacterAnimation(instance, {
 
   bodyPivot.rotation.set(0, 0, 0);
 
-  if (state === 'crouch' || state === 'crouchWalk') {
+  const isBack = state.endsWith('Back');
+  const baseState = isBack ? state.slice(0, -4) : state;
+
+  if (baseState === 'crouch' || baseState === 'crouchWalk') {
     bodyPivot.position.y = -0.32;
     torso.rotation.x = 0.28;
     headGroup.rotation.x = -0.15;
   } else {
     bodyPivot.position.y = 0;
-    torso.rotation.x = state === 'run' ? 0.16 : 0;
+    torso.rotation.x = baseState === 'run' ? 0.16 : 0;
     headGroup.rotation.x = 0;
   }
 
-  if (state === 'attack' || state === 'throw') {
+  if (baseState === 'attack' || baseState === 'throw') {
     const swing = Math.sin(time * 14) * 0.9;
     rightArmPivot.rotation.x = -1.2 + swing;
     leftArmPivot.rotation.x = 0.3;
@@ -266,23 +285,23 @@ export function updateCharacterAnimation(instance, {
     return;
   }
 
-  if (state === 'idle' || state === 'crouch' || state === 'carryIdle') {
+  if (baseState === 'idle' || baseState === 'crouch' || baseState === 'carryIdle') {
     const breath = Math.sin(time * 2.2) * 0.03;
-    leftArmPivot.rotation.x = state === 'carryIdle' ? -1.1 : breath;
-    rightArmPivot.rotation.x = state === 'carryIdle' ? -1.1 : -breath;
+    leftArmPivot.rotation.x = baseState === 'carryIdle' ? -1.1 : breath;
+    rightArmPivot.rotation.x = baseState === 'carryIdle' ? -1.1 : -breath;
     leftLegPivot.rotation.x = 0;
     rightLegPivot.rotation.x = 0;
     return;
   }
 
-  const speed = state === 'run' || state === 'carryRun' ? 12 : state === 'crouchWalk' ? 6 : 8.5;
-  const amp = state === 'run' || state === 'carryRun' ? 0.85 : state === 'crouchWalk' ? 0.38 : 0.58;
-  const phase = time * speed;
+  const speed = baseState === 'run' || baseState === 'carryRun' ? 12 : baseState === 'crouchWalk' ? 6 : 8.5;
+  const amp = baseState === 'run' || baseState === 'carryRun' ? 0.85 : baseState === 'crouchWalk' ? 0.38 : 0.58;
+  const phase = (isBack ? -time : time) * speed;
 
   leftLegPivot.rotation.x = Math.sin(phase) * amp;
   rightLegPivot.rotation.x = -Math.sin(phase) * amp;
-  leftArmPivot.rotation.x = state === 'carryRun' ? -1.1 : -Math.sin(phase) * amp * 0.75;
-  rightArmPivot.rotation.x = state === 'carryRun' ? -1.1 : Math.sin(phase) * amp * 0.75;
+  leftArmPivot.rotation.x = baseState === 'carryRun' ? -1.1 : -Math.sin(phase) * amp * 0.75;
+  rightArmPivot.rotation.x = baseState === 'carryRun' ? -1.1 : Math.sin(phase) * amp * 0.75;
 }
 
 function findBestClip(actions, state) {
@@ -292,9 +311,12 @@ function findBestClip(actions, state) {
   const aliases = {
     idle: ['idle', 'stand', 'breath'],
     walk: ['walk', 'trot', 'move', 'mixamo'],
+    walkBack: ['walk', 'trot', 'move', 'mixamo'],
     run: ['run', 'trot', 'sprint', 'walk', 'mixamo'],
+    runBack: ['run', 'trot', 'sprint', 'walk', 'mixamo'],
     crouch: ['crouchwalk', 'crouch', 'sneak', 'idle'],
     crouchWalk: ['crouchwalk', 'sneak', 'crouch', 'walk', 'mixamo'],
+    crouchWalkBack: ['crouchwalk', 'sneak', 'crouch', 'walk', 'mixamo'],
     attack: ['attack', 'golpe', 'hit', 'slash', 'skill', 'run'],
     skill: ['skill', 'attack'],
     combatIdle: ['combatidle', 'idle_pelea', 'idle'],
@@ -303,6 +325,7 @@ function findBestClip(actions, state) {
     throw: ['throw', 'launch_rock', 'launch'],
     gunplay: ['gunplay', 'throw', 'idle'],
     runGun: ['rungun', 'run'],
+    runGunBack: ['rungun', 'run'],
     strafeGun: ['strafegun', 'rungun', 'walk'],
     sitting: ['sitting', 'idle'],
     sitWilliam: ['sitwilliam', 'sitting', 'idle'],
@@ -310,6 +333,7 @@ function findBestClip(actions, state) {
     sit: ['sit', 'sitting', 'idle'],
     bark: ['bark', 'ladrar', 'idle'],
     carryRun: ['carryrun', 'run_carry', 'carry'],
+    carryRunBack: ['carryrun', 'run_carry', 'carry'],
     carryIdle: ['carryrun', 'run_carry', 'carry'],
     death: ['death', 'die'],
   };
@@ -426,4 +450,72 @@ export function createSpeakingSprite() {
   sprite.scale.set(0.42, 0.42, 1);
   sprite.visible = false;
   return sprite;
+}
+
+const _tmpWorldR = new THREE.Vector3();
+const _tmpWorldL = new THREE.Vector3();
+const _tmpLocalR = new THREE.Vector3();
+const _tmpLocalL = new THREE.Vector3();
+
+/**
+ * Adjunta la escopeta 3D (`shotgunAlone`) al grupo del personaje y devuelve su estado de huesos.
+ */
+export function attachShotgunToGroup(group, modelRegistry) {
+  if (!group || !modelRegistry?.hasCustomModel('shotgunAlone')) return null;
+  let rightHand = null;
+  let leftHand = null;
+  group.traverse((obj) => {
+    if (obj.isBone) {
+      const bn = obj.name.replace(/^mixamorig\d*:?/i, '').replace(/[:_\s]/g, '').toLowerCase();
+      if (bn === 'righthand' && !rightHand) rightHand = obj;
+      if (bn === 'lefthand' && !leftHand) leftHand = obj;
+    }
+  });
+  if (!rightHand || !leftHand) return null;
+
+  const gunInst = modelRegistry.spawn('shotgunAlone');
+  // En shotgun_alone.glb el cañón apunta a +X; rotamos -90° en Y para que apunte recto a +Z.
+  // Bajamos -0.145m para que la empuñadura quede en la mano derecha y el guardamano apoye en la palma izquierda.
+  gunInst.group.rotation.set(0, -Math.PI / 2, 0);
+  gunInst.group.position.set(0, -0.145, 0.14);
+
+  const wrapper = new THREE.Group();
+  wrapper.rotation.order = 'YXZ';
+  wrapper.add(gunInst.group);
+  wrapper.visible = false;
+  group.add(wrapper);
+
+  return { wrapper, rightHand, leftHand };
+}
+
+/**
+ * Alinea la escopeta desde la palma derecha hasta la palma izquierda del personaje.
+ */
+export function updateGroupGunTransform(group, gunData) {
+  if (!group || !gunData?.wrapper || !gunData.wrapper.visible || !gunData.rightHand || !gunData.leftHand) return;
+  group.updateMatrixWorld(true);
+  gunData.rightHand.getWorldPosition(_tmpWorldR);
+  gunData.leftHand.getWorldPosition(_tmpWorldL);
+  _tmpLocalR.copy(_tmpWorldR);
+  _tmpLocalL.copy(_tmpWorldL);
+  group.worldToLocal(_tmpLocalR);
+  group.worldToLocal(_tmpLocalL);
+
+  const rx = _tmpLocalR.x + 0.035;
+  const ry = _tmpLocalR.y;
+  const rz = _tmpLocalR.z + 0.025;
+  gunData.wrapper.position.set(rx, ry, rz);
+
+  const lx = _tmpLocalL.x - 0.035;
+  const ly = _tmpLocalL.y;
+  const lz = _tmpLocalL.z + 0.02;
+  const dz = lz - rz;
+
+  if (dz > 0.12) {
+    const pitch = THREE.MathUtils.clamp(-Math.atan2(ly - ry, dz), -0.25, 0.25);
+    const yaw = THREE.MathUtils.clamp(Math.atan2(lx - rx, dz), -0.28, 0.28);
+    gunData.wrapper.rotation.set(pitch, yaw, 0);
+  } else {
+    gunData.wrapper.rotation.set(-0.04, 0, 0);
+  }
 }

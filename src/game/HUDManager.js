@@ -39,10 +39,12 @@ export class HUDManager {
     this.minimapCtx = this.minimapCanvas.getContext('2d');
     this.exploredCells = new Set();
     this.toastTimer = 0;
+    this.minimapTimer = 0;
   }
 
   resetFog() {
     this.exploredCells.clear();
+    this.minimapTimer = 0;
   }
 
   setPlayingVisible(visible) {
@@ -172,7 +174,11 @@ export class HUDManager {
     const cz = Math.round(player.position.z / 10) * 10;
     this.exploredCells.add(`${cx},${cz}`);
 
-    this.drawMinimap({ player, enemies, friend, world });
+    this.minimapTimer -= dt;
+    if (this.minimapTimer <= 0) {
+      this.minimapTimer = 0.085;
+      this.drawMinimap({ player, enemies, friend, world });
+    }
   }
 
   drawMinimap({ player, enemies, friend, world }) {

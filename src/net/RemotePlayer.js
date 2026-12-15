@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
 import { getTerrainHeight } from '../world/WorldBuilder.js';
-import { createSpeakingSprite, updateCharacterAnimation } from '../game/AnimationHelper.js';
+import { attachShotgunToGroup, createSpeakingSprite, updateCharacterAnimation, updateGroupGunTransform } from '../game/AnimationHelper.js';
 import { PLAYABLE_CHARACTERS } from './MultiplayerManager.js';
 
 function createNameplateSprite(label) {
@@ -72,60 +72,15 @@ export class RemotePlayer {
     this.scene.add(this.flashlight, this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
-    this.gunMesh = null;
-    this.attachShotgunToHand();
+    this.gunData = attachShotgunToGroup(this.group, modelRegistry);
+    this.gunMesh = this.gunData?.wrapper || null;
 
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
   }
 
-  attachShotgunToHand() {
-    if (!modelRegistry.hasCustomModel('shotgunAlone')) return;
-    let rightHand = null;
-    let leftHand = null;
-    this.group.traverse((obj) => {
-      if (obj.isBone) {
-        const bn = obj.name.replace(/^mixamorig\d*:?/i, '').replace(/[:_\s]/g, '').toLowerCase();
-        if (bn === 'righthand' && !rightHand) rightHand = obj;
-        if (bn === 'lefthand' && !leftHand) leftHand = obj;
-      }
-    });
-    if (!rightHand || !leftHand) return;
-
-    this.rightHandBone = rightHand;
-    this.leftHandBone = leftHand;
-    this.gunPosR = new THREE.Vector3();
-    this.gunPosL = new THREE.Vector3();
-    this.gunLocalTarget = new THREE.Vector3();
-    this.gunWorldTarget = new THREE.Vector3();
-
-    const gunInst = modelRegistry.spawn('shotgunAlone');
-    gunInst.group.rotation.set(0, -Math.PI / 2, 0);
-    gunInst.group.position.set(0, -0.11, 0.14);
-
-    const wrapper = new THREE.Group();
-    wrapper.add(gunInst.group);
-    wrapper.visible = false;
-    this.group.add(wrapper);
-    this.gunMesh = wrapper;
-  }
-
   updateGunTransform() {
-    if (!this.gunMesh || !this.gunMesh.visible || !this.rightHandBone || !this.leftHandBone) return;
-    this.group.updateMatrixWorld(true);
-    this.rightHandBone.getWorldPosition(this.gunPosR);
-    this.leftHandBone.getWorldPosition(this.gunPosL);
-    const localR = this.group.worldToLocal(this.gunPosR.clone());
-    const localL = this.group.worldToLocal(this.gunPosL.clone());
-    this.gunMesh.position.copy(localR);
-    if (localL.z - localR.z > 0.18) {
-      this.gunWorldTarget.copy(this.gunPosL);
-    } else {
-      this.gunLocalTarget.set(localR.x * 0.65, localR.y + 0.03, localR.z + 1.0);
-      this.gunWorldTarget.copy(this.gunLocalTarget);
-      this.group.localToWorld(this.gunWorldTarget);
-    }
-    this.gunMesh.lookAt(this.gunWorldTarget);
+    updateGroupGunTransform(this.group, this.gunData);
   }
 
   applyNetState(data) {
@@ -153,7 +108,7 @@ export class RemotePlayer {
     this.noiseRadius = this.sprinting ? 14 : this.crouching ? 1.8 : 5.0;
   }
 
-  update(dt) {
+  update(dt, localPlayerPos = null) {
     this.animTime += dt;
     const alpha = Math.min(1, dt * 14);
     this.position.lerp(this.targetPos, alpha);
@@ -163,7 +118,9 @@ export class RemotePlayer {
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
-    this.flashlight.intensity = this.alive && this.flashlightOn ? 12 : 0;
+    const nearLocal = !localPlayerPos ||
+      ((this.position.x - localPlayerPos.x) ** 2 + (this.position.z - localPlayerPos.z) ** 2) < 28 * 28;
+    this.flashlight.intensity = this.alive && this.flashlightOn && nearLocal ? 12 : 0;
     this.flashlight.position.set(this.position.x, this.position.y + 1.42, this.position.z);
     this.flashlightTarget.position.set(
       this.position.x + Math.sin(this.yaw) * 12,

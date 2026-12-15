@@ -3,7 +3,7 @@ import { modelRegistry } from '../core/ModelRegistry.js';
 import { soundSystem } from '../core/SoundSystem.js';
 import { getTerrainHeight } from '../world/WorldBuilder.js';
 import { resolveCircleCollisions } from './PlayerController.js';
-import { createSpeakingSprite, updateCharacterAnimation } from './AnimationHelper.js';
+import { attachShotgunToGroup, createSpeakingSprite, updateCharacterAnimation, updateGroupGunTransform } from './AnimationHelper.js';
 import { lineBlockedByObstacles } from './EnemyAI.js';
 import { createPathState, getNextPathWaypoint } from './Pathfinding.js';
 
@@ -59,8 +59,8 @@ export class CompanionAgent {
     this.humanInstance = this.instance;
     this.gunCooldown = 0.4 + index * 0.35;
     this.gunShootTimer = 0;
-    this.gunMesh = null;
-    this.attachShotgunToHand();
+    this.gunData = attachShotgunToGroup(this.group, modelRegistry);
+    this.gunMesh = this.gunData?.wrapper || null;
 
     this.speakSprite = createSpeakingSprite();
     this.speakSprite.position.set(0, 2.18, 0);
@@ -68,60 +68,8 @@ export class CompanionAgent {
     this.pathState = createPathState();
   }
 
-  attachShotgunToHand() {
-    if (!modelRegistry.hasCustomModel('shotgunAlone')) return;
-    let rightHand = null;
-    let leftHand = null;
-    this.group.traverse((obj) => {
-      if (obj.isBone) {
-        const bn = obj.name.replace(/^mixamorig\d*:?/i, '').replace(/[:_\s]/g, '').toLowerCase();
-        if (bn === 'righthand' && !rightHand) rightHand = obj;
-        if (bn === 'lefthand' && !leftHand) leftHand = obj;
-      }
-    });
-    if (!rightHand || !leftHand) return;
-
-    this.rightHandBone = rightHand;
-    this.leftHandBone = leftHand;
-    this.gunPosR = new THREE.Vector3();
-    this.gunPosL = new THREE.Vector3();
-
-    const gunInst = modelRegistry.spawn('shotgunAlone');
-    // ModelRegistry alinea la base del modelo en y=0 (altura ~0.22m), así que bajamos -0.11m
-    // para que la empuñadura y el guardamano queden exactamente dentro de las palmas
-    gunInst.group.rotation.set(0, -Math.PI / 2, 0);
-    gunInst.group.position.set(0, -0.11, 0.14);
-
-    const wrapper = new THREE.Group();
-    wrapper.add(gunInst.group);
-    wrapper.visible = false;
-    this.group.add(wrapper);
-    this.gunMesh = wrapper;
-    this.gunLocalTarget = new THREE.Vector3();
-    this.gunWorldTarget = new THREE.Vector3();
-  }
-
   updateGunTransform() {
-    if (!this.gunMesh || !this.gunMesh.visible || !this.rightHandBone || !this.leftHandBone) return;
-    this.group.updateMatrixWorld(true);
-    this.rightHandBone.getWorldPosition(this.gunPosR);
-    this.leftHandBone.getWorldPosition(this.gunPosL);
-    const localR = this.group.worldToLocal(this.gunPosR.clone());
-    const localL = this.group.worldToLocal(this.gunPosL.clone());
-    this.gunMesh.position.copy(localR);
-
-    // Solo usar la mano izquierda para apuntar si está claramente adelante (+Z) de la mano derecha;
-    // en animaciones de dos manos juntas (gunplay) ambas manos están casi en el mismo Z,
-    // así que apuntamos recto hacia adelante (+Z del personaje) para que nunca se voltee hacia atrás.
-    const dz = localL.z - localR.z;
-    if (dz > 0.18) {
-      this.gunWorldTarget.copy(this.gunPosL);
-    } else {
-      this.gunLocalTarget.set(localR.x * 0.65, localR.y + 0.03, localR.z + 1.0);
-      this.gunWorldTarget.copy(this.gunLocalTarget);
-      this.group.localToWorld(this.gunWorldTarget);
-    }
-    this.gunMesh.lookAt(this.gunWorldTarget);
+    updateGroupGunTransform(this.group, this.gunData);
   }
 
   reset() {
@@ -613,9 +561,10 @@ export class CompanionAgent {
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
-    // Apagar linterna al entrar en sigilo o esconderse para no delatarse
+    // Apagar linterna al entrar en sigilo, esconderse o estar lejos (ahorra pases de luz en GPU)
+    const distToPlayerSq = (this.position.x - player.position.x) ** 2 + (this.position.z - player.position.z) ** 2;
     this.flashlightOn = !this.crouching && !this.inBush;
-    this.flashlight.intensity = this.flashlightOn ? 9 : 0;
+    this.flashlight.intensity = this.flashlightOn && distToPlayerSq < 26 * 26 ? 9 : 0;
     this.flashlight.position.set(this.position.x, this.position.y + 1.35, this.position.z);
     this.flashlightTarget.position.set(
       this.position.x + Math.sin(this.yaw) * 10,
@@ -626,8 +575,10 @@ export class CompanionAgent {
     this.noiseRadius = animState === 'run' ? 14 : (animState === 'walk' ? 5 : (animState === 'crouchWalk' ? 1.5 : 0.8));
 
     this.currentAnimState = this.isDog ? (this.crouching ? 'sit' : needsMove ? (this.sprinting ? 'run' : 'walk') : 'idle') : animState;
-    updateCharacterAnimation(this.instance, { state: this.currentAnimState, time: this.animTime, dt });
-    if (!this.isDog) this.updateGunTransform();
+    if (distToPlayerSq < 56 * 56) {
+      updateCharacterAnimation(this.instance, { state: this.currentAnimState, time: this.animTime, dt });
+      if (!this.isDog) this.updateGunTransform();
+    }
   }
 
   faceDirection(dx, dz, alpha) {

@@ -72,7 +72,7 @@ export class SlumWorldBuilder {
     const moon = new THREE.DirectionalLight(0x475569, 0.22);
     moon.position.set(45, 80, 40);
     moon.castShadow = true;
-    moon.shadow.mapSize.set(1024, 1024);
+    moon.shadow.mapSize.set(512, 512);
     moon.shadow.camera.near = 10;
     moon.shadow.camera.far = 220;
     moon.shadow.camera.left = -95;

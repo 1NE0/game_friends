@@ -338,7 +338,7 @@ export class WorldBuilder {
     const moon = new THREE.DirectionalLight(0x8bb8ff, 0.55);
     moon.position.set(85, 145, 75);
     moon.castShadow = true;
-    moon.shadow.mapSize.set(1024, 1024);
+    moon.shadow.mapSize.set(512, 512);
     moon.shadow.camera.near = 10;
     moon.shadow.camera.far = 360;
     const d = 145;
@@ -996,9 +996,9 @@ export class WorldBuilder {
         const instTrunk = new THREE.InstancedMesh(trunkGeo, trunkMat, treeTransforms.length);
         const instCrown1 = new THREE.InstancedMesh(canopyGeo1, leafMat1, treeTransforms.length);
         const instCrown2 = new THREE.InstancedMesh(canopyGeo2, leafMat2, treeTransforms.length);
-        instTrunk.castShadow = true;
+        instTrunk.castShadow = false;
         instTrunk.receiveShadow = true;
-        instCrown1.castShadow = true;
+        instCrown1.castShadow = false;
         instCrown1.receiveShadow = true;
         instCrown2.castShadow = false;
 

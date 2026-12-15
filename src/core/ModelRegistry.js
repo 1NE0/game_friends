@@ -210,12 +210,25 @@ function normalizeBoneName(name) {
 function collectBonesInHierarchyOrder(root) {
   const list = [];
   const byKey = new Map();
+  const spineBones = [];
   root.traverse((obj) => {
     if (obj.isBone) {
       const key = normalizeBoneName(obj.name);
-      list.push({ key, bone: obj });
-      if (!byKey.has(key)) byKey.set(key, obj);
+      const entry = { key, bone: obj };
+      list.push(entry);
+      if (/^spine\d*$/.test(key)) {
+        spineBones.push(entry);
+      } else if (!byKey.has(key)) {
+        byKey.set(key, obj);
+      }
     }
+  });
+  // Unificar orden inferior->superior de la columna (algunos FBX de Meshy nombran Spine02->Spine01->Spine)
+  const spineKeys = ['spine', 'spine1', 'spine2', 'spine3'];
+  spineBones.forEach((entry, idx) => {
+    const mappedKey = spineKeys[idx] ?? entry.key;
+    entry.key = mappedKey;
+    if (!byKey.has(mappedKey)) byKey.set(mappedKey, entry.bone);
   });
   return { list, byKey };
 }
@@ -442,6 +455,19 @@ class ModelRegistry {
       ),
       this.loadLowPolyTreePack().finally(() => tick('Cargando bosque low-poly')),
     ]);
+
+    // Si kidnappedFriend (Juancho) no trae clip nativo rápido de correr, retargetear el 'run' atlético de Sebas/Brayan
+    const playerEntry = this.cache.get('player');
+    const juanchoEntry = this.cache.get('kidnappedFriend');
+    const playerRunClip = playerEntry?.animations?.find((c) => c.name.toLowerCase() === 'run');
+    if (playerEntry && juanchoEntry && playerRunClip) {
+      const retRun = retargetMixamoClip(playerEntry.scene, playerRunClip, 'run', juanchoEntry.scene);
+      if (retRun && retRun.tracks.length > 0) {
+        const idx = juanchoEntry.animations.findIndex((c) => c.name.toLowerCase() === 'run');
+        if (idx >= 0) juanchoEntry.animations[idx] = retRun;
+        else juanchoEntry.animations.push(retRun);
+      }
+    }
   }
 
   async loadLowPolyTreePack() {

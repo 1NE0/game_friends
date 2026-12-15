@@ -1,11 +1,11 @@
 import { WORLD_BOUNDS } from '../world/WorldBuilder.js';
 
-const CELL_SIZE = 1.2;
-const AGENT_PAD = 0.14;
+const CELL_SIZE = 0.9;
+const AGENT_PAD = 0.42;
 const COLS = Math.ceil((WORLD_BOUNDS.maxX - WORLD_BOUNDS.minX) / CELL_SIZE) + 1;
 const ROWS = Math.ceil((WORLD_BOUNDS.maxZ - WORLD_BOUNDS.minZ) / CELL_SIZE) + 1;
 const TOTAL_CELLS = COLS * ROWS;
-const MAX_ASTAR_PER_FRAME = 3;
+const MAX_ASTAR_PER_FRAME = 6;
 
 let astarFrameTs = 0;
 let astarFrameCount = 0;
@@ -443,17 +443,24 @@ export function getNextPathWaypoint(pos, goal, colliders, state, dt) {
 
   const currentWp = state.waypoints[state.index] || goal;
 
-  // Si sigue atascado contra otro actor/esquina, deslizar tangencialmente para rodear el obstáculo
+  // Si sigue atascado contra otro actor/esquina, deslizar tangencialmente hacia una celda libre
   if (state.sidestepTimer > 0 && state.stuckTimer >= 0.35) {
     const dx = currentWp.x - pos.x;
     const dz = currentWp.z - pos.z;
     const len = Math.hypot(dx, dz) || 1;
-    const perpX = (-dz / len) * state.sidestepDir * 2.4;
-    const perpZ = (dx / len) * state.sidestepDir * 2.4;
-    return {
-      x: pos.x + perpX,
-      z: pos.z + perpZ,
-    };
+    const grid = colliders && colliders.length > 0 ? getNavGrid(colliders) : null;
+    for (const dir of [state.sidestepDir || 1, -(state.sidestepDir || 1)]) {
+      const perpX = (-dz / len) * dir * 1.8;
+      const perpZ = (dx / len) * dir * 1.8;
+      const candX = pos.x + perpX;
+      const candZ = pos.z + perpZ;
+      const gx = worldToGridX(candX);
+      const gz = worldToGridZ(candZ);
+      if (!grid || grid[gz * COLS + gx] === 0) {
+        state.sidestepDir = dir;
+        return { x: candX, z: candZ };
+      }
+    }
   }
 
   return currentWp;

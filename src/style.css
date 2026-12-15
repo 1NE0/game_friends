@@ -528,6 +528,23 @@ html, body {
   z-index: 9;
 }
 
+.camera-lock-hint {
+  position: fixed;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(11, 20, 14, 0.82);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #fef08a;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 11;
+  white-space: nowrap;
+}
+
 /* Overlays */
 .overlay {
   position: fixed;
