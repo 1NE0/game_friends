@@ -25,8 +25,25 @@ const WILIAM_TEXTURES = {
 };
 
 export const MODEL_CATALOG = {
-  // Sebas (protagonista en primera persona)
-  player: { url: '/models/sebas.glb', targetHeight: 1.85, scale: 1, rotationY: 0, yOffset: 0 },
+  // Sebas (protagonista)
+  player: {
+    url: '/models/sebas/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation.fbx',
+    textures: {
+      map: '/models/sebas/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation.png',
+      normalMap: '/models/sebas/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation_normal.png',
+      roughnessMap: '/models/sebas/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation_roughness.png',
+      metalnessMap: '/models/sebas/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation/Meshy_AI_user_character_rigged_20261214_animated_mixamo_All_animation_metallic.png',
+    },
+    targetHeight: 1.85,
+    mixamoClips: true,
+    scale: 1,
+    rotationY: 0,
+    yOffset: 0,
+  },
+  // Perro (transformación por hechizo de la bruja)
+  dog: { url: '/models/perro.glb', targetHeight: 0.72, scale: 1, rotationY: 0, yOffset: 0 },
+  // Bruja (monstruo del Nivel 2/3 con animaciones embebidas Witch.Skeleton|*)
+  witch: { url: '/models/bruja.glb', targetHeight: 1.85, scale: 1, rotationY: 0, yOffset: 0 },
   // Juancho (camiseta naranja, el amigo raptado)
   kidnappedFriend: {
     url: JUANCHO_MODEL_URL,
@@ -154,6 +171,7 @@ export const MODEL_CATALOG = {
   shotgunAlone: { url: '/models/shotgun_alone.glb', targetHeight: 0.22, scale: 1, rotationY: 0, yOffset: 0 },
   ammoShells: { url: '/models/props/ammo_shells.glb', targetHeight: 0.24, scale: 1, rotationY: 0, yOffset: 0 },
   carInterior: { url: '/models/props/car_interior.glb?v=3', scale: 1, rotationY: 0, yOffset: 0 },
+  slumVillage: { url: '/models/slum_village.glb', scale: 1, rotationY: 0, yOffset: 0 },
 };
 
 const EXTRA_MIXAMO_CLIPS = [
@@ -762,6 +780,13 @@ class ModelRegistry {
           if (customMat) obj.material = customMat;
         }
       });
+
+      if (key === 'witch' && animations.length > 0) {
+        animations.forEach((clip) => {
+          const clean = (clip.name || '').split('|').pop().toLowerCase();
+          if (clean) clip.name = clean;
+        });
+      }
 
       if (key === 'shotgunView' && animations.length > 0) {
         const baseClip = animations[0];

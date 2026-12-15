@@ -39,6 +39,8 @@ export class RemotePlayer {
 
     const def = PLAYABLE_CHARACTERS.find((c) => c.id === this.character) || PLAYABLE_CHARACTERS[1];
     this.instance = modelRegistry.spawn(def.modelKey);
+    this.humanInstance = this.instance;
+    this.isDog = false;
     this.group = this.instance.group;
     this.scene.add(this.group);
 
@@ -70,8 +72,60 @@ export class RemotePlayer {
     this.scene.add(this.flashlight, this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
+    this.gunMesh = null;
+    this.attachShotgunToHand();
+
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
+  }
+
+  attachShotgunToHand() {
+    if (!modelRegistry.hasCustomModel('shotgunAlone')) return;
+    let rightHand = null;
+    let leftHand = null;
+    this.group.traverse((obj) => {
+      if (obj.isBone) {
+        const bn = obj.name.replace(/^mixamorig\d*:?/i, '').replace(/[:_\s]/g, '').toLowerCase();
+        if (bn === 'righthand' && !rightHand) rightHand = obj;
+        if (bn === 'lefthand' && !leftHand) leftHand = obj;
+      }
+    });
+    if (!rightHand || !leftHand) return;
+
+    this.rightHandBone = rightHand;
+    this.leftHandBone = leftHand;
+    this.gunPosR = new THREE.Vector3();
+    this.gunPosL = new THREE.Vector3();
+    this.gunLocalTarget = new THREE.Vector3();
+    this.gunWorldTarget = new THREE.Vector3();
+
+    const gunInst = modelRegistry.spawn('shotgunAlone');
+    gunInst.group.rotation.set(0, -Math.PI / 2, 0);
+    gunInst.group.position.set(0, -0.11, 0.14);
+
+    const wrapper = new THREE.Group();
+    wrapper.add(gunInst.group);
+    wrapper.visible = false;
+    this.group.add(wrapper);
+    this.gunMesh = wrapper;
+  }
+
+  updateGunTransform() {
+    if (!this.gunMesh || !this.gunMesh.visible || !this.rightHandBone || !this.leftHandBone) return;
+    this.group.updateMatrixWorld(true);
+    this.rightHandBone.getWorldPosition(this.gunPosR);
+    this.leftHandBone.getWorldPosition(this.gunPosL);
+    const localR = this.group.worldToLocal(this.gunPosR.clone());
+    const localL = this.group.worldToLocal(this.gunPosL.clone());
+    this.gunMesh.position.copy(localR);
+    if (localL.z - localR.z > 0.18) {
+      this.gunWorldTarget.copy(this.gunPosL);
+    } else {
+      this.gunLocalTarget.set(localR.x * 0.65, localR.y + 0.03, localR.z + 1.0);
+      this.gunWorldTarget.copy(this.gunLocalTarget);
+      this.group.localToWorld(this.gunWorldTarget);
+    }
+    this.gunMesh.lookAt(this.gunWorldTarget);
   }
 
   applyNetState(data) {
@@ -86,6 +140,16 @@ export class RemotePlayer {
     this.carryingFriend = Boolean(data.carry);
     this.animState = data.anim || 'idle';
     this.hasShotgunEquipped = Boolean(data.gun);
+    const nextDog = Boolean(data.dog);
+    if (nextDog !== this.isDog) {
+      this.isDog = nextDog;
+      this.scene.remove(this.group);
+      this.instance = nextDog ? modelRegistry.spawn('dog') : this.humanInstance;
+      this.group = this.instance.group;
+      this.group.add(this.nameplate, this.speakSprite);
+      if (!nextDog && this.gunMesh) this.group.add(this.gunMesh);
+      this.scene.add(this.group);
+    }
     this.noiseRadius = this.sprinting ? 14 : this.crouching ? 1.8 : 5.0;
   }
 
@@ -107,11 +171,16 @@ export class RemotePlayer {
       this.position.z + Math.cos(this.yaw) * 12
     );
 
+    if (this.gunMesh) {
+      this.gunMesh.visible = !this.isDog && this.alive && this.hasShotgunEquipped && !this.carryingFriend;
+    }
+
     updateCharacterAnimation(this.instance, {
       state: this.alive ? this.animState : 'death',
       time: this.animTime,
       dt,
     });
+    if (!this.isDog) this.updateGunTransform();
   }
 
   dispose() {

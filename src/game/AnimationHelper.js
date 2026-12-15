@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-const ONE_SHOT_STATES = new Set(['throw', 'death', 'hit']);
+const ONE_SHOT_STATES = new Set(['throw', 'death', 'hit', 'skill', 'bark']);
 
 export function updateCharacterAnimation(instance, {
   state = 'idle', // 'idle' | 'walk' | 'run' | 'crouch' | 'crouchWalk' | 'attack' | 'sleeping' | 'carried' | 'throw' | 'carryIdle' | 'carryRun' | 'death'
@@ -143,12 +143,12 @@ export function updateCharacterAnimation(instance, {
         const isOneShot = ONE_SHOT_STATES.has(state);
         desired.paused = false;
         desired.timeScale =
-          state === 'run' ? 1.15 :
+          state === 'run' ? (instance.actions?.run ? 1.15 : 1.45) :
           state === 'carryRun' ? 1.1 :
           state === 'crouchWalk' ? 1.0 :
           state === 'throw' ? 1.25 :
           state === 'death' ? 1.0 :
-          state === 'attack' ? 1.4 : 1.0;
+          state === 'attack' || state === 'skill' ? 1.35 : 1.0;
 
         if (isOneShot) {
           desired.setLoop(THREE.LoopOnce, 1);
@@ -159,10 +159,11 @@ export function updateCharacterAnimation(instance, {
         }
 
         if (instance._activeAction !== desired || instance._activeState !== state) {
+          const fadeDur = (state === 'attack' || state === 'hit') ? 0.08 : 0.15;
           if (instance._activeAction && instance._activeAction !== desired) {
-            instance._activeAction.fadeOut(0.15);
+            instance._activeAction.fadeOut(fadeDur);
           }
-          desired.reset().fadeIn(0.15).play();
+          desired.reset().fadeIn(fadeDur).play();
           instance._activeAction = desired;
           instance._activeState = state;
         } else if (!desired.isRunning() && !isOneShot) {
@@ -177,6 +178,53 @@ export function updateCharacterAnimation(instance, {
       instance.group.scale.y = isCrouching ? 0.78 : 1.0;
     } else {
       instance.group.scale.y = 1.0;
+    }
+    return;
+  }
+
+  const dogRig = instance.group?.userData?.dogRig;
+  if (dogRig) {
+    const { bodyPivot, headPivot, jawPivot, tailPivot, flLeg, frLeg, blLeg, brLeg } = dogRig;
+    tailPivot.rotation.y = Math.sin(time * (state === 'bark' || state === 'run' ? 16 : 6)) * 0.45;
+    if (state === 'sit' || state === 'crouch') {
+      bodyPivot.position.y = 0.28;
+      bodyPivot.rotation.x = -0.38;
+      headPivot.rotation.x = 0.35;
+      jawPivot.rotation.x = 0;
+      flLeg.rotation.x = 0.32;
+      frLeg.rotation.x = 0.32;
+      blLeg.rotation.x = -1.05;
+      brLeg.rotation.x = -1.05;
+    } else if (state === 'bark') {
+      bodyPivot.position.y = 0.38;
+      bodyPivot.rotation.x = -0.08;
+      headPivot.rotation.x = -0.25 + Math.abs(Math.sin(time * 18)) * 0.18;
+      jawPivot.rotation.x = Math.abs(Math.sin(time * 20)) * 0.55;
+      flLeg.rotation.x = 0;
+      frLeg.rotation.x = 0;
+      blLeg.rotation.x = 0;
+      brLeg.rotation.x = 0;
+    } else if (state === 'run' || state === 'walk') {
+      const freq = state === 'run' ? 16 : 9;
+      const amp = state === 'run' ? 0.72 : 0.42;
+      const p = time * freq;
+      bodyPivot.position.y = 0.38 + Math.abs(Math.sin(p)) * (state === 'run' ? 0.06 : 0.02);
+      bodyPivot.rotation.x = Math.cos(p) * (state === 'run' ? 0.09 : 0.03);
+      headPivot.rotation.x = 0.05;
+      jawPivot.rotation.x = 0.12;
+      flLeg.rotation.x = Math.sin(p) * amp;
+      frLeg.rotation.x = Math.sin(p + 0.4) * amp;
+      blLeg.rotation.x = -Math.sin(p) * amp;
+      brLeg.rotation.x = -Math.sin(p + 0.4) * amp;
+    } else {
+      bodyPivot.position.y = 0.38 + Math.sin(time * 2.5) * 0.015;
+      bodyPivot.rotation.x = 0;
+      headPivot.rotation.x = Math.sin(time * 1.5) * 0.05;
+      jawPivot.rotation.x = 0;
+      flLeg.rotation.x = 0;
+      frLeg.rotation.x = 0;
+      blLeg.rotation.x = 0;
+      brLeg.rotation.x = 0;
     }
     return;
   }
@@ -243,11 +291,12 @@ function findBestClip(actions, state) {
 
   const aliases = {
     idle: ['idle', 'stand', 'breath'],
-    walk: ['walk', 'move', 'mixamo'],
-    run: ['run', 'sprint', 'walk', 'mixamo'],
+    walk: ['walk', 'trot', 'move', 'mixamo'],
+    run: ['run', 'trot', 'sprint', 'walk', 'mixamo'],
     crouch: ['crouchwalk', 'crouch', 'sneak', 'idle'],
     crouchWalk: ['crouchwalk', 'sneak', 'crouch', 'walk', 'mixamo'],
-    attack: ['attack', 'golpe', 'hit', 'slash', 'run'],
+    attack: ['attack', 'golpe', 'hit', 'slash', 'skill', 'run'],
+    skill: ['skill', 'attack'],
     combatIdle: ['combatidle', 'idle_pelea', 'idle'],
     hit: ['hit', 'recibir_golpe', 'idle'],
     sleeping: ['sleep', 'lie', 'down', 'idle'],
@@ -258,6 +307,8 @@ function findBestClip(actions, state) {
     sitting: ['sitting', 'idle'],
     sitWilliam: ['sitwilliam', 'sitting', 'idle'],
     sitAlbeiro: ['sitalbeiro', 'sitting', 'idle'],
+    sit: ['sit', 'sitting', 'idle'],
+    bark: ['bark', 'ladrar', 'idle'],
     carryRun: ['carryrun', 'run_carry', 'carry'],
     carryIdle: ['carryrun', 'run_carry', 'carry'],
     death: ['death', 'die'],

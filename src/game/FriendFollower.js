@@ -73,12 +73,14 @@ export class FriendFollower {
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
 
     if (!this.alive || this.state === 'DEAD') {
+      this.currentAnimState = 'death';
       updateCharacterAnimation(this.instance, { state: 'death', time: this.animTime, dt });
       this.group.position.copy(this.position);
       return;
     }
 
     if (this.state === 'SEDATED') {
+      this.currentAnimState = 'sleeping';
       updateCharacterAnimation(this.instance, { state: 'sleeping', time: this.animTime, dt });
       this.group.position.copy(this.position);
       return;
@@ -98,6 +100,7 @@ export class FriendFollower {
       );
       this.group.position.copy(this.position);
       this.group.rotation.y = faceYaw + Math.PI / 2;
+      this.currentAnimState = 'carried';
       updateCharacterAnimation(this.instance, { state: 'carried', time: this.animTime, dt });
       return;
     }
@@ -129,6 +132,7 @@ export class FriendFollower {
 
     this.position.y = getTerrainHeight(this.position.x, this.position.z);
     this.group.position.copy(this.position);
+    this.currentAnimState = animState;
     updateCharacterAnimation(this.instance, { state: animState, time: this.animTime, dt });
   }
 }

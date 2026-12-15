@@ -122,6 +122,8 @@ function serializeRoom(room) {
     code: room.code,
     hostId: room.hostId,
     started: room.started,
+    mapId: room.mapId || 'rescue',
+    mazeSeed: room.mazeSeed || 12345,
     players: Array.from(room.peers.values()).map((p) => ({
       id: p.id,
       name: p.name,
@@ -267,7 +269,14 @@ server.on('upgrade', (req, socket) => {
           peerState.name = String(msg.name || 'Anfitrión').slice(0, 18);
           peerState.character = CHARACTERS.includes(msg.character) ? msg.character : 'Sebas';
           peerState.roomCode = code;
-          const room = { code, hostId: peerState.id, started: false, peers: new Map() };
+          const room = {
+            code,
+            hostId: peerState.id,
+            started: false,
+            mapId: ['maze', 'slum'].includes(msg.mapId) ? msg.mapId : 'rescue',
+            mazeSeed: Math.floor(Math.random() * 999999) + 1,
+            peers: new Map(),
+          };
           room.peers.set(peerState.id, peerState);
           rooms.set(code, room);
           sendWsFrame(socket, { type: 'room_joined', room: serializeRoom(room), selfId: peerState.id });
@@ -309,6 +318,14 @@ server.on('upgrade', (req, socket) => {
           );
           if (takenByOther) return;
           peerState.character = charName;
+          broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
+        } else if (msg.type === 'select_map') {
+          const room = rooms.get(peerState.roomCode);
+          if (!room || room.hostId !== peerState.id || room.started) return;
+          room.mapId = ['maze', 'slum'].includes(msg.mapId) ? msg.mapId : 'rescue';
+          if (room.mapId !== 'rescue') {
+            room.mazeSeed = Math.floor(Math.random() * 999999) + 1;
+          }
           broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
         } else if (msg.type === 'start_game') {
           const room = rooms.get(peerState.roomCode);

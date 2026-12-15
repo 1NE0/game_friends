@@ -54,6 +54,9 @@ export class CompanionAgent {
     this.flashlight.target = this.flashlightTarget;
 
     this.combatMode = false;
+    this.isDog = false;
+    this.dogTimer = 0;
+    this.humanInstance = this.instance;
     this.gunCooldown = 0.4 + index * 0.35;
     this.gunShootTimer = 0;
     this.gunMesh = null;
@@ -138,6 +141,7 @@ export class CompanionAgent {
     this.inBush = false;
     this.hidingInBush = false;
     this.combatMode = false;
+    if (this.isDog) this.restoreHuman();
     this.gunCooldown = 0.4 + this.index * 0.35;
     this.gunShootTimer = 0;
     if (this.gunMesh) this.gunMesh.visible = false;
@@ -147,6 +151,39 @@ export class CompanionAgent {
     this.pathState = createPathState();
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
+  }
+
+  transformToDog(duration = 18) {
+    if (!this.alive) return;
+    if (!this.isDog) {
+      this.humanInstance = this.instance;
+      const dogInst = modelRegistry.spawn('dog');
+      const parent = this.group.parent;
+      if (parent) parent.remove(this.group);
+      this.instance = dogInst;
+      this.group = dogInst.group;
+      this.group.position.copy(this.position);
+      this.group.rotation.y = this.yaw;
+      if (parent) parent.add(this.group);
+      if (this.gunMesh) this.gunMesh.visible = false;
+    }
+    this.isDog = true;
+    this.dogTimer = Math.max(this.dogTimer, duration);
+  }
+
+  restoreHuman() {
+    if (!this.isDog) return;
+    this.isDog = false;
+    this.dogTimer = 0;
+    if (this.humanInstance) {
+      const parent = this.group.parent;
+      if (parent) parent.remove(this.group);
+      this.instance = this.humanInstance;
+      this.group = this.instance.group;
+      this.group.position.copy(this.position);
+      this.group.rotation.y = this.yaw;
+      if (parent) parent.add(this.group);
+    }
   }
 
   setMode(mode) {
@@ -232,6 +269,10 @@ export class CompanionAgent {
     if (this.throwCooldown > 0) this.throwCooldown = Math.max(0, this.throwCooldown - dt);
     if (this.gunCooldown > 0) this.gunCooldown = Math.max(0, this.gunCooldown - dt);
     if (this.gunShootTimer > 0) this.gunShootTimer = Math.max(0, this.gunShootTimer - dt);
+    if (this.isDog) {
+      this.dogTimer = Math.max(0, this.dogTimer - dt);
+      if (this.dogTimer <= 0) this.restoreHuman();
+    }
 
     if (!this.alive) {
       this.noiseRadius = 0;
@@ -248,11 +289,13 @@ export class CompanionAgent {
         );
         this.group.position.copy(this.position);
         this.group.rotation.y = faceYaw + Math.PI / 2;
+        this.currentAnimState = 'carried';
         updateCharacterAnimation(this.instance, { state: 'carried', time: this.animTime, dt });
         return;
       }
       this.position.y = getTerrainHeight(this.position.x, this.position.z);
       this.group.position.copy(this.position);
+      this.currentAnimState = 'death';
       updateCharacterAnimation(this.instance, { state: 'death', time: this.animTime, dt });
       return;
     }
@@ -281,7 +324,8 @@ export class CompanionAgent {
       if (this.gunMesh) this.gunMesh.visible = this.combatMode;
       this.group.position.copy(this.position);
       this.group.rotation.y = this.yaw;
-      updateCharacterAnimation(this.instance, { state: this.combatMode ? 'gunIdle' : 'idle', time: this.animTime, dt });
+      this.currentAnimState = this.combatMode ? 'gunIdle' : 'idle';
+      updateCharacterAnimation(this.instance, { state: this.currentAnimState, time: this.animTime, dt });
       this.updateGunTransform();
       return;
     }
@@ -315,6 +359,7 @@ export class CompanionAgent {
         this.position.y = getTerrainHeight(this.position.x, this.position.z);
         this.group.position.copy(this.position);
         this.group.rotation.y = this.yaw;
+        this.currentAnimState = 'gunplay';
         updateCharacterAnimation(this.instance, { state: 'gunplay', time: this.animTime, dt });
         this.updateGunTransform();
         return;
@@ -361,6 +406,7 @@ export class CompanionAgent {
       this.position.y = getTerrainHeight(this.position.x, this.position.z);
       this.group.position.copy(this.position);
       this.group.rotation.y = this.yaw;
+      this.currentAnimState = 'throw';
       updateCharacterAnimation(this.instance, { state: 'throw', time: this.animTime, dt });
       return;
     }
@@ -484,9 +530,60 @@ export class CompanionAgent {
           : this.crouching
           ? (this.hidingInBush ? 3.3 : anyAlerted ? 3.1 : 2.75)
           : 5.1;
-        this.position.x += nx * speed * dt;
-        this.position.z += nz * speed * dt;
+        const stepDist = speed * dt;
+        const oldX = this.position.x;
+        const oldZ = this.position.z;
+        const baseAngle = Math.atan2(nx, nz);
+
+        this.position.x = oldX + Math.sin(baseAngle) * stepDist;
+        this.position.z = oldZ + Math.cos(baseAngle) * stepDist;
         resolveCircleCollisions(this.position, 0.42, this.world.colliders);
+
+        let moved = Math.hypot(this.position.x - oldX, this.position.z - oldZ);
+        if (moved < stepDist * 0.35 && stepDist > 0.002) {
+          const bias = this.steerBias || 1;
+          const angles = [0.85 * bias, -0.85 * bias, 1.45 * bias, -1.45 * bias, 2.1 * bias, -2.1 * bias];
+          let bestX = this.position.x;
+          let bestZ = this.position.z;
+          let bestMove = moved;
+          for (const offset of angles) {
+            const ang = baseAngle + offset;
+            this.position.x = oldX + Math.sin(ang) * stepDist;
+            this.position.z = oldZ + Math.cos(ang) * stepDist;
+            resolveCircleCollisions(this.position, 0.42, this.world.colliders);
+            const m = Math.hypot(this.position.x - oldX, this.position.z - oldZ);
+            if (m > bestMove) {
+              bestMove = m;
+              bestX = this.position.x;
+              bestZ = this.position.z;
+              if (m >= stepDist * 0.72) {
+                this.steerBias = offset >= 0 ? 1 : -1;
+                break;
+              }
+            }
+          }
+          this.position.x = bestX;
+          this.position.z = bestZ;
+          moved = bestMove;
+        }
+
+        // Si un compañero queda muy lejos y atascado (> 18m), reubicarlo detrás de Sebas
+        if (distToPlayer > 18 && moved < stepDist * 0.25) {
+          this.stuckFarTimer = (this.stuckFarTimer || 0) + dt;
+          if (this.stuckFarTimer > 2.5) {
+            this.stuckFarTimer = 0;
+            const behind = player.yaw + (this.index - 1) * 0.65;
+            this.position.set(
+              player.position.x + Math.sin(behind) * 3.5,
+              player.position.y,
+              player.position.z + Math.cos(behind) * 3.5
+            );
+            resolveCircleCollisions(this.position, 0.42, this.world.colliders);
+          }
+        } else {
+          this.stuckFarTimer = 0;
+        }
+
         this.faceDirection(nx, nz, dt * 9);
 
         animState = this.combatMode
@@ -528,8 +625,9 @@ export class CompanionAgent {
 
     this.noiseRadius = animState === 'run' ? 14 : (animState === 'walk' ? 5 : (animState === 'crouchWalk' ? 1.5 : 0.8));
 
-    updateCharacterAnimation(this.instance, { state: animState, time: this.animTime, dt });
-    this.updateGunTransform();
+    this.currentAnimState = this.isDog ? (this.crouching ? 'sit' : needsMove ? (this.sprinting ? 'run' : 'walk') : 'idle') : animState;
+    updateCharacterAnimation(this.instance, { state: this.currentAnimState, time: this.animTime, dt });
+    if (!this.isDog) this.updateGunTransform();
   }
 
   faceDirection(dx, dz, alpha) {

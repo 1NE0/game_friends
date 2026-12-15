@@ -180,6 +180,11 @@ export class MultiplayerManager {
         this.room.players = this.room.players.filter((p) => p.id !== msg.sender);
         this.bc.postMessage({ type: 'bc_room_state', room: this.room });
         this.emit('room_update', this.room);
+      } else if (msg.type === 'bc_select_map' && this.room && this.isHost && this.room.code === msg.code) {
+        this.room.mapId = ['maze', 'slum'].includes(msg.mapId) ? msg.mapId : 'rescue';
+        this.room.mazeSeed = msg.mazeSeed || Math.floor(Math.random() * 999999) + 1;
+        this.bc.postMessage({ type: 'bc_room_state', room: this.room });
+        this.emit('room_update', this.room);
       } else if (msg.type === 'bc_room_state' && msg.room) {
         if (msg.room.players.some((p) => p.id === this.selfId)) {
           this.room = msg.room;
@@ -196,10 +201,10 @@ export class MultiplayerManager {
     });
   }
 
-  async createRoom(playerName = 'Anfitrión', character = 'Sebas') {
+  async createRoom(playerName = 'Anfitrión', character = 'Sebas', mapId = 'rescue') {
     const mode = await this.ensureConnected();
     if (mode === 'ws') {
-      this.ws.send(JSON.stringify({ type: 'create_room', name: playerName, character }));
+      this.ws.send(JSON.stringify({ type: 'create_room', name: playerName, character, mapId }));
       return;
     }
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -209,9 +214,26 @@ export class MultiplayerManager {
       code,
       hostId: this.selfId,
       started: false,
+      mapId,
+      mazeSeed: Math.floor(Math.random() * 999999) + 1,
       players: [{ id: this.selfId, name: String(playerName || 'Anfitrión').slice(0, 18), character, isHost: true }],
     };
     this.emit('room_update', this.room);
+  }
+
+  selectMap(mapId) {
+    if (!this.room || !this.isHost || this.room.started) return;
+    const cleanMap = ['maze', 'slum'].includes(mapId) ? mapId : 'rescue';
+    if (this.mode === 'ws' && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'select_map', mapId: cleanMap }));
+      return;
+    }
+    if (this.mode === 'local' && this.bc) {
+      this.room.mapId = cleanMap;
+      this.room.mazeSeed = Math.floor(Math.random() * 999999) + 1;
+      this.bc.postMessage({ type: 'bc_room_state', room: this.room });
+      this.emit('room_update', this.room);
+    }
   }
 
   async joinRoom(code, playerName = 'Jugador') {

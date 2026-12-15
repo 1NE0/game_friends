@@ -139,7 +139,19 @@ export class HUDManager {
     this.zoneCoords.textContent = `Distancia a la carretera: ${distExit}m`;
 
     // Objetivos
-    if (friend.state === 'SEDATED') {
+    if (world?.isMazeLevel) {
+      if (world.hasTotem) {
+        this.objectiveText.textContent = '¡Tienes el Tótem de la Bruja! Vuelve al carro';
+        this.subObjectiveText.textContent = `Tótem capturado • Carro a ${distExit}m`;
+      } else if (medsCollected < medsTotal) {
+        this.objectiveText.textContent = 'Busca Pala y Encendedor para quemar los 4 huesos malditos';
+        this.subObjectiveText.textContent = `Huesos quemados: ${medsCollected}/${medsTotal} • Pala:${world.hasShovel ? '✓' : '✗'} • Encendedor:${world.hasLighter ? '✓' : '✗'}`;
+      } else {
+        this.objectiveText.textContent = '¡La Bruja ya es mortal! Mátala para obtener su Tótem';
+        this.subObjectiveText.textContent = 'Huesos quemados (4/4) • Busca y elimina a la Bruja';
+      }
+      this.friendPanel.classList.add('hidden');
+    } else if (friend.state === 'SEDATED') {
       if (medsCollected < medsTotal) {
         this.objectiveText.textContent = 'Sebas: infíltrate en Villagorgona y consigue los medicamentos';
         this.subObjectiveText.textContent = `Medicamentos: ${medsCollected} / ${medsTotal}`;

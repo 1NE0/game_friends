@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
 import { getTerrainHeight, WORLD_BOUNDS } from '../world/WorldBuilder.js';
-import { resolveCircleCollisions } from './PlayerController.js';
+import { getColliderGrid, resolveCircleCollisions } from './PlayerController.js';
 import { updateCharacterAnimation } from './AnimationHelper.js';
 import { soundSystem } from '../core/SoundSystem.js';
 import { createPathState, getNextPathWaypoint } from './Pathfinding.js';
@@ -43,20 +43,38 @@ export function lineBlockedByObstacles(x1, z1, x2, z2, world) {
   const lenSq = dx * dx + dz * dz;
   if (lenSq < 0.001) return false;
 
-  // Chozas
+  // Chozas (~12)
   for (const h of world.huts) {
     if (segmentIntersectsCircle(x1, z1, dx, dz, lenSq, h.x, h.z, h.radius * 0.85)) return true;
   }
 
-  // Muro empalizado, árboles, rocas, tótems, carro
-  for (const c of world.colliders) {
-    if (c.radius < 0.45) continue;
-    if (segmentIntersectsCircle(x1, z1, dx, dz, lenSq, c.x, c.z, c.radius * 0.92)) return true;
+  // Muros, árboles, rocas, tótems, carro: usa grilla espacial exacta (sin falso bloqueo por padding)
+  if (world.colliders && world.colliders.length > 0) {
+    const grid = getColliderGrid(world.colliders);
+    const minGx = Math.floor(Math.min(x1, x2) / 12) - 1;
+    const maxGx = Math.floor(Math.max(x1, x2) / 12) + 1;
+    const minGz = Math.floor(Math.min(z1, z2) / 12) - 1;
+    const maxGz = Math.floor(Math.max(z1, z2) / 12) + 1;
+    for (let gx = minGx; gx <= maxGx; gx++) {
+      for (let gz = minGz; gz <= maxGz; gz++) {
+        const cell = grid.get(`${gx},${gz}`);
+        if (!cell) continue;
+        for (const c of cell) {
+          if (c.radius < 0.28) continue;
+          if (segmentIntersectsCircle(x1, z1, dx, dz, lenSq, c.x, c.z, c.radius * 0.85)) return true;
+        }
+      }
+    }
   }
 
-  // Arbustos espesos en la línea de visión
-  if (lenSq > 9) {
+  // Arbustos espesos en la línea de visión (descarte rápido AABB)
+  if (lenSq > 9 && world.bushes.length > 0) {
+    const minX = Math.min(x1, x2) - 2.2;
+    const maxX = Math.max(x1, x2) + 2.2;
+    const minZ = Math.min(z1, z2) - 2.2;
+    const maxZ = Math.max(z1, z2) + 2.2;
     for (const b of world.bushes) {
+      if (b.x < minX || b.x > maxX || b.z < minZ || b.z > maxZ) continue;
       if (segmentIntersectsCircle(x1, z1, dx, dz, lenSq, b.x, b.z, b.radius * 0.85)) return true;
     }
   }
@@ -93,9 +111,22 @@ export class EnemyAgent {
 
     const resolvedKey = modelKey ?? (isBoss ? 'wifeBoss' : 'warrior');
     this.normalModelKey = resolvedKey;
+    this.isWitch = resolvedKey === 'witch';
+    this.immortal = false;
+    this.onImmortalHit = null;
+    this.onDeath = null;
+    this.spellCooldown = 0;
+    this.spellBeamTimer = 0;
+    this.spellBeam = null;
     this.isTransformed = false;
     this.instance = modelRegistry.spawn(resolvedKey);
     this.group = this.instance.group;
+    if (!isBoss) {
+      // Evita pases costosos de shadow-map skinned por cada NPC en encuentros cercanos
+      this.group.traverse((obj) => {
+        if (obj.isMesh) obj.castShadow = false;
+      });
+    }
     this.scene.add(this.group);
 
     this.questionSprite = createAlertSprite('?', '#facc15');
@@ -141,9 +172,14 @@ export class EnemyAgent {
     this.activeTarget = null;
     this.attackCooldown = 0;
     this.attackAnimTimer = 0;
+    this.attackImpactTimer = 0;
+    this.pendingAttackTarget = null;
+    this.attackCallbacks = null;
     this.hitTimer = 0;
     this.stunTimer = 0;
     this.waitTimer = 0;
+    this.detectTimer = Math.random() * 0.12;
+    this.lastDet = { seen: false, heard: false, strength: 0, dist: Infinity, target: null };
     this.investigateTarget = new THREE.Vector3();
     this.animTime = Math.random() * 10;
     this.pathState = createPathState();
@@ -157,6 +193,11 @@ export class EnemyAgent {
     this.scene.remove(this.group);
     this.instance = nextInst;
     this.group = nextInst.group;
+    if (!this.isBoss) {
+      this.group.traverse((obj) => {
+        if (obj.isMesh) obj.castShadow = false;
+      });
+    }
     this.group.add(this.questionSprite, this.alertSprite, this.starsGroup, this.hpBarGroup);
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
@@ -178,6 +219,14 @@ export class EnemyAgent {
 
   takeDamage(amount, fromPos) {
     if (this.dead) return false;
+    if (this.immortal) {
+      soundSystem.playWitchSpell?.(false, this.position);
+      this.state = 'ALERT';
+      this.suspicion = 1;
+      if (fromPos) this.investigateTarget.copy(fromPos);
+      this.onImmortalHit?.();
+      return false;
+    }
     soundSystem.playEnemyHit({ isBoss: this.isBoss, isTransformed: this.isTransformed, pos: this.position });
     this.hp = Math.max(0, this.hp - amount);
     if (this.hp <= 0) {
@@ -187,6 +236,7 @@ export class EnemyAgent {
       this.hpBarGroup.visible = false;
       this.questionSprite.visible = false;
       this.alertSprite.visible = false;
+      this.onDeath?.(this);
       return true; // murió
     }
     const pct = Math.max(0.02, this.hp / this.maxHp);
@@ -195,7 +245,8 @@ export class EnemyAgent {
     this.hpBarFill.position.x = -(1 - pct) * 0.455;
     this.hpBarFill.material.color.setHex(pct > 0.55 ? 0x22c55e : pct > 0.28 ? 0xfacc15 : 0xef4444);
     this.hitTimer = 0.45;
-    this.stunTimer = Math.max(this.stunTimer, 0.9);
+    this.attackImpactTimer = 0;
+    this.pendingAttackTarget = null;
     this.state = 'ALERT';
     this.suspicion = 1;
     if (fromPos) this.investigateTarget.copy(fromPos);
@@ -231,6 +282,9 @@ export class EnemyAgent {
     this.activeTarget = null;
     this.attackCooldown = 0;
     this.attackAnimTimer = 0;
+    this.attackImpactTimer = 0;
+    this.pendingAttackTarget = null;
+    this.attackCallbacks = null;
     this.hitTimer = 0;
     this.stunTimer = 0;
     this.waitTimer = 0;
@@ -280,6 +334,9 @@ export class EnemyAgent {
   }
 
   canDetectTarget(target) {
+    if (!target || target.isDog) {
+      return { seen: false, heard: false, strength: 0, dist: Infinity, target };
+    }
     const toX = target.position.x - this.position.x;
     const toZ = target.position.z - this.position.z;
     const dist = Math.hypot(toX, toZ);
@@ -346,6 +403,7 @@ export class EnemyAgent {
       this.hpBarGroup.lookAt(player.position.x, this.position.y + 2.1, player.position.z);
     }
     if (this.dead) {
+      this.currentAnimState = 'death';
       this.group.position.copy(this.position);
       const distSq = (this.position.x - player.position.x) ** 2 + (this.position.z - player.position.z) ** 2;
       this.group.visible = distSq <= 95 * 95;
@@ -356,6 +414,57 @@ export class EnemyAgent {
     }
     if (this.attackCooldown > 0) this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     if (this.attackAnimTimer > 0) this.attackAnimTimer = Math.max(0, this.attackAnimTimer - dt);
+    if (this.spellCooldown > 0) this.spellCooldown = Math.max(0, this.spellCooldown - dt);
+    if (this.spellBeamTimer > 0) {
+      this.spellBeamTimer = Math.max(0, this.spellBeamTimer - dt);
+      if (this.spellBeamTimer <= 0 && this.spellBeam) {
+        this.scene.remove(this.spellBeam);
+        this.spellBeam = null;
+      }
+    }
+
+    if (this.activeTarget?.isDog) {
+      this.activeTarget = null;
+      this.state = 'PATROL';
+      this.suspicion = 0;
+      this.updateIndicators();
+    }
+
+    // Impacto sincronizado con el punto de contacto de la animación de golpe
+    if (this.attackImpactTimer > 0) {
+      this.attackImpactTimer = Math.max(0, this.attackImpactTimer - dt);
+      if (this.attackImpactTimer <= 0 && this.pendingAttackTarget) {
+        const hitTarget = this.pendingAttackTarget;
+        this.pendingAttackTarget = null;
+        const reachDist = hitTarget?.position ? this.position.distanceTo(hitTarget.position) : Infinity;
+        if (reachDist <= 2.65 && this.stunTimer <= 0 && this.hitTimer <= 0 && !hitTarget?.isDog) {
+          if (hitTarget === player) {
+            player.takeDamage(this.damage);
+            if (this.isBoss && onBossAttacked) onBossAttacked();
+          } else if (hitTarget === friend) {
+            friend.takeDamage(Math.max(10, Math.round(this.damage * 0.7)));
+            if (onFriendAttacked) onFriendAttacked();
+          } else if (hitTarget?.takeDamage) {
+            const res = hitTarget.takeDamage(this.damage);
+            if (res === 'DEAD' && onCompanionKilled) {
+              onCompanionKilled(hitTarget.name);
+            }
+          }
+        }
+      }
+    }
+
+    if (this.hitTimer > 0 && this.stunTimer <= 0) {
+      this.currentAnimState = 'hit';
+      this.hitTimer = Math.max(0, this.hitTimer - dt);
+      const distSq = (this.position.x - player.position.x) ** 2 + (this.position.z - player.position.z) ** 2;
+      this.group.visible = distSq <= 95 * 95;
+      if (this.group.visible) {
+        updateCharacterAnimation(this.instance, { state: 'hit', time: this.animTime, dt });
+      }
+      return;
+    }
+
     if (this.stunTimer > 0) {
       this.stunTimer = Math.max(0, this.stunTimer - dt);
       if (this.hitTimer > 0) this.hitTimer = Math.max(0, this.hitTimer - dt);
@@ -367,8 +476,10 @@ export class EnemyAgent {
       const distSq = (this.position.x - player.position.x) ** 2 + (this.position.z - player.position.z) ** 2;
       this.group.visible = distSq <= 95 * 95;
       if (this.group.visible) {
+        const stunAnim = this.hitTimer > 0 ? 'hit' : 'idle';
+        this.currentAnimState = stunAnim;
         updateCharacterAnimation(this.instance, {
-          state: this.hitTimer > 0 ? 'hit' : 'idle',
+          state: stunAnim,
           time: this.animTime,
           dt,
         });
@@ -396,7 +507,12 @@ export class EnemyAgent {
       this.investigateTarget.copy(chaseTarget.position);
       this.lostTimer = 0;
     } else {
-      const det = this.detectBestTarget(player, companions, friend);
+      this.detectTimer -= dt;
+      if (this.detectTimer <= 0) {
+        this.detectTimer = 0.12;
+        this.lastDet = this.detectBestTarget(player, companions, friend);
+      }
+      const det = this.lastDet;
 
       if (det.seen || det.heard) {
         // Solo actualiza última posición conocida mientras lo ve o lo oye
@@ -469,24 +585,63 @@ export class EnemyAgent {
         soundSystem.playSfx('demon_distant', 0.55, 7.0, this.position);
       }
 
-      if (dist <= 2.35 && (hordeActive || this.state === 'ALERT') && this.activeTarget) {
+      if (
+        this.isWitch &&
+        dist <= 13.5 &&
+        dist > 2.4 &&
+        this.activeTarget &&
+        !this.activeTarget.isDog &&
+        (this.spellCooldown <= 0 || this.attackAnimTimer > 0) &&
+        !lineBlockedByObstacles(this.position.x, this.position.z, targetPos.x, targetPos.z, this.world)
+      ) {
+        this.faceDirection(dx, dz, dt * 10);
+        if (this.spellCooldown <= 0) {
+          this.spellCooldown = 3.4;
+          this.attackAnimTimer = 0.72;
+          const castTarget = this.activeTarget;
+          const doTransform = Math.random() < 0.45 && typeof castTarget.transformToDog === 'function';
+          soundSystem.playWitchSpell(doTransform, this.position);
+
+          // Rayo mágico visual desde el báculo de la bruja hasta el objetivo
+          const start = new THREE.Vector3(this.position.x, this.position.y + 1.45, this.position.z);
+          const end = new THREE.Vector3(castTarget.position.x, castTarget.position.y + 1.05, castTarget.position.z);
+          const beamLen = start.distanceTo(end);
+          if (this.spellBeam) this.scene.remove(this.spellBeam);
+          this.spellBeam = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.06, 0.09, beamLen, 6),
+            new THREE.MeshBasicMaterial({
+              color: doTransform ? 0x4ade80 : 0xc084fc,
+              transparent: true,
+              opacity: 0.9,
+            })
+          );
+          this.spellBeam.position.copy(start).lerp(end, 0.5);
+          this.spellBeam.quaternion.setFromUnitVectors(
+            new THREE.Vector3(0, 1, 0),
+            end.clone().sub(start).normalize()
+          );
+          this.scene.add(this.spellBeam);
+          this.spellBeamTimer = 0.28;
+
+          if (doTransform) {
+            castTarget.transformToDog(18);
+          } else if (castTarget === player) {
+            player.takeDamage(this.damage);
+          } else if (castTarget?.takeDamage) {
+            const res = castTarget.takeDamage(this.damage);
+            if (res === 'DEAD' && onCompanionKilled) onCompanionKilled(castTarget.name);
+          }
+        }
+        moveState = this.attackAnimTimer > 0 ? 'skill' : 'combatIdle';
+      } else if ((dist <= 2.35 || (this.attackAnimTimer > 0 && !this.isWitch)) && (hordeActive || this.state === 'ALERT') && this.activeTarget) {
         const hitTarget = this.activeTarget;
         this.faceDirection(dx, dz, dt * 12);
-        if (this.attackCooldown <= 0) {
-          this.attackCooldown = this.isBoss ? 1.05 : 1.3;
-          this.attackAnimTimer = 0.65;
-          if (hitTarget === player) {
-            player.takeDamage(this.damage);
-            if (this.isBoss && onBossAttacked) onBossAttacked();
-          } else if (hitTarget === friend) {
-            friend.takeDamage(Math.max(10, Math.round(this.damage * 0.7)));
-            if (onFriendAttacked) onFriendAttacked();
-          } else if (hitTarget?.takeDamage) {
-            const res = hitTarget.takeDamage(this.damage);
-            if (res === 'DEAD' && onCompanionKilled) {
-              onCompanionKilled(hitTarget.name);
-            }
-          }
+        if (this.attackCooldown <= 0 && dist <= 2.35) {
+          this.attackCooldown = this.isBoss ? 1.15 : 1.35;
+          this.attackAnimTimer = 0.78;
+          // El daño se aplica a los 0.30s cuando el puño/garra alcanza al objetivo
+          this.attackImpactTimer = 0.30;
+          this.pendingAttackTarget = hitTarget;
         }
         moveState = this.attackAnimTimer > 0 ? 'attack' : 'combatIdle';
       } else {
@@ -520,6 +675,10 @@ export class EnemyAgent {
           moveState = 'idle';
         } else {
           this.moveToward(wp, this.walkSpeed, dt);
+          if (this.pathState?.stuckTimer >= 0.7) {
+            this.pathState.stuckTimer = 0;
+            this.patrolIndex = (this.patrolIndex + 1) % this.patrolPoints.length;
+          }
           moveState = 'walk';
         }
       }
@@ -542,9 +701,10 @@ export class EnemyAgent {
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
+    this.currentAnimState = moveState;
     // Distance culling + Animation LOD para enemigos lejanos
     const distSq = (this.position.x - player.position.x) ** 2 + (this.position.z - player.position.z) ** 2;
-    const isVisible = distSq <= 95 * 95;
+    const isVisible = distSq <= 68 * 68;
     this.group.visible = isVisible;
     if (isVisible) {
       updateCharacterAnimation(this.instance, { state: moveState, time: this.animTime, dt });
@@ -565,9 +725,47 @@ export class EnemyAgent {
     const dist = Math.hypot(dx, dz);
     if (dist < 0.01) return;
 
-    this.position.x += (dx / dist) * speed * dt;
-    this.position.z += (dz / dist) * speed * dt;
+    const stepDist = speed * dt;
+    const oldX = this.position.x;
+    const oldZ = this.position.z;
+    const baseAngle = Math.atan2(dx, dz);
+
+    this.position.x = oldX + Math.sin(baseAngle) * stepDist;
+    this.position.z = oldZ + Math.cos(baseAngle) * stepDist;
     resolveCircleCollisions(this.position, 0.45, this.world.colliders);
+
+    let moved = Math.hypot(this.position.x - oldX, this.position.z - oldZ);
+    if (moved < stepDist * 0.35 && stepDist > 0.002) {
+      const bias = this.steerBias || 1;
+      const angles = [0.85 * bias, -0.85 * bias, 1.45 * bias, -1.45 * bias, 2.1 * bias, -2.1 * bias];
+      let bestX = this.position.x;
+      let bestZ = this.position.z;
+      let bestMove = moved;
+      let bestAng = baseAngle;
+
+      for (const offset of angles) {
+        const ang = baseAngle + offset;
+        this.position.x = oldX + Math.sin(ang) * stepDist;
+        this.position.z = oldZ + Math.cos(ang) * stepDist;
+        resolveCircleCollisions(this.position, 0.45, this.world.colliders);
+        const m = Math.hypot(this.position.x - oldX, this.position.z - oldZ);
+        if (m > bestMove) {
+          bestMove = m;
+          bestX = this.position.x;
+          bestZ = this.position.z;
+          bestAng = ang;
+          if (m >= stepDist * 0.72) {
+            this.steerBias = offset >= 0 ? 1 : -1;
+            break;
+          }
+        }
+      }
+      this.position.x = bestX;
+      this.position.z = bestZ;
+      this.faceDirection(Math.sin(bestAng), Math.cos(bestAng), dt * 9);
+      return;
+    }
+
     this.faceDirection(dx, dz, dt * 9);
   }
 

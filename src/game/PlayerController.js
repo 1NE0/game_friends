@@ -7,7 +7,7 @@ import { soundSystem } from '../core/SoundSystem.js';
 const COLLIDER_GRID_CACHE = new WeakMap();
 const GRID_CELL = 12;
 
-function getColliderGrid(colliders) {
+export function getColliderGrid(colliders) {
   let entry = COLLIDER_GRID_CACHE.get(colliders);
   if (!entry || entry.len !== colliders.length) {
     const map = new Map();
@@ -119,8 +119,8 @@ export class PlayerController {
     this.muzzleFlashMesh.visible = false;
     this.camera.add(this.muzzleFlash, this.muzzleFlashMesh);
 
-    // Linterna de Sebas
-    this.flashlight = new THREE.SpotLight(0xfff4d6, 18, 46, Math.PI / 5.2, 0.48, 1.2);
+    // Linterna de Sebas (haz potente para cortar la oscuridad)
+    this.flashlight = new THREE.SpotLight(0xfff4d6, 24, 46, Math.PI / 5.5, 0.45, 1.15);
     this.flashlightTarget = new THREE.Object3D();
     this.scene.add(this.flashlight, this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
@@ -130,6 +130,10 @@ export class PlayerController {
     this.noiseRadius = 0;
     this.invulnTimer = 0;
     this.throwTimer = 0;
+    this.barkTimer = 0;
+    this.isDog = false;
+    this.dogTimer = 0;
+    this.humanInstance = this.instance;
     this.carryingFriend = false;
     this.dead = false;
     this.exhausted = false;
@@ -163,7 +167,7 @@ export class PlayerController {
       }
       if (e.code === 'KeyL') {
         this.flashlightOn = !this.flashlightOn;
-        this.flashlight.intensity = this.flashlightOn ? 18 : 0;
+        this.flashlight.intensity = this.flashlightOn ? 24 : 0;
       }
     });
 
@@ -210,7 +214,50 @@ export class PlayerController {
     }
   }
 
+  transformToDog(duration = 18) {
+    if (this.dead) return;
+    if (!this.isDog) {
+      this.humanInstance = this.instance;
+      const dogInst = modelRegistry.spawn('dog');
+      this.scene.remove(this.group);
+      this.instance = dogInst;
+      this.group = dogInst.group;
+      this.group.position.copy(this.position);
+      this.group.rotation.y = this.yaw + Math.PI;
+      this.group.visible = !this.firstPerson;
+      this.scene.add(this.group);
+    }
+    this.isDog = true;
+    this.dogTimer = Math.max(this.dogTimer, duration);
+    this.carryingFriend = false;
+    this.onTransformDog?.(duration);
+  }
+
+  restoreHuman() {
+    if (!this.isDog) return;
+    this.isDog = false;
+    this.dogTimer = 0;
+    if (this.humanInstance) {
+      this.scene.remove(this.group);
+      this.instance = this.humanInstance;
+      this.group = this.instance.group;
+      this.group.position.copy(this.position);
+      this.group.visible = !this.firstPerson;
+      this.scene.add(this.group);
+    }
+    this.onRestoreHuman?.();
+  }
+
+  triggerBark() {
+    if (!this.isDog || this.dead) return false;
+    this.barkTimer = 0.55;
+    soundSystem.playDogBark();
+    return true;
+  }
+
   reset() {
+    if (this.isDog) this.restoreHuman();
+    this.barkTimer = 0;
     this.position.set(this.spawnX ?? 0, 0, this.spawnZ ?? 281.5);
     this.yaw = this.spawnRotY ?? 0;
     this.pitch = 0.04;
@@ -232,7 +279,7 @@ export class PlayerController {
     this.sprinting = false;
     this.firstPerson = true;
     this.flashlightOn = true;
-    this.flashlight.intensity = 18;
+    this.flashlight.intensity = 24;
     this.eyeHeightSmooth = 1.62;
     this.group.visible = false;
     this.inBush = false;
@@ -240,6 +287,10 @@ export class PlayerController {
     this.noiseRadius = 0;
     this.invulnTimer = 0;
     this.throwTimer = 0;
+    this.barkTimer = 0;
+    this.isDog = false;
+    this.dogTimer = 0;
+    this.humanInstance = this.instance;
     this.carryingFriend = false;
     this.dead = false;
     this.exhausted = false;
@@ -296,6 +347,11 @@ export class PlayerController {
     this.animTime += dt;
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     if (this.throwTimer > 0) this.throwTimer = Math.max(0, this.throwTimer - dt);
+    if (this.barkTimer > 0) this.barkTimer = Math.max(0, this.barkTimer - dt);
+    if (this.isDog) {
+      this.dogTimer = Math.max(0, this.dogTimer - dt);
+      if (this.dogTimer <= 0) this.restoreHuman();
+    }
 
     if (this.dead) {
       updateCharacterAnimation(this.instance, { state: 'death', time: this.animTime, dt });
@@ -408,9 +464,20 @@ export class PlayerController {
     this.noiseRadius = THREE.MathUtils.lerp(this.noiseRadius, targetNoiseRadius, dt * 10);
 
     // Animación
+    const hasGunOut = !this.isDog && this.hasShotgun && this.getEquippedItem() === 'shotgun';
     let animState = 'idle';
-    if (this.throwTimer > 0) animState = 'throw';
+    if (this.dead) animState = 'death';
+    else if (this.isDog) {
+      if (this.barkTimer > 0) animState = 'bark';
+      else if (this.crouching) animState = 'sit';
+      else if (this.sprinting && isMoving) animState = 'run';
+      else if (isMoving) animState = 'walk';
+      else animState = 'idle';
+    }
+    else if (this.throwTimer > 0) animState = 'throw';
     else if (this.carryingFriend) animState = isMoving ? 'carryRun' : 'carryIdle';
+    else if (hasGunOut && this.shotgunShootTimer > 0) animState = 'gunplay';
+    else if (hasGunOut) animState = isMoving ? 'runGun' : 'gunIdle';
     else if (this.crouching) animState = isMoving ? 'crouchWalk' : 'crouch';
     else if (this.sprinting) animState = 'run';
     else if (isMoving) animState = 'walk';
@@ -487,7 +554,7 @@ export class PlayerController {
     }
     if (!this.shotgunInst) return;
 
-    const show = this.firstPerson && this.hasShotgun && this.getEquippedItem() === 'shotgun' && !this.carryingFriend && !this.dead;
+    const show = !this.isDog && this.firstPerson && this.hasShotgun && this.getEquippedItem() === 'shotgun' && !this.carryingFriend && !this.dead;
     this.shotgunInst.group.visible = show;
     if (!show) return;
 
@@ -514,7 +581,7 @@ export class PlayerController {
     }
 
     if (this.firstPerson) {
-      const targetEye = this.crouching ? 1.08 : 1.62;
+      const targetEye = this.isDog ? (this.crouching ? 0.52 : 0.72) : (this.crouching ? 1.08 : 1.62);
       const eyeAlpha = dt >= 1 ? 1 : 1 - Math.exp(-12 * dt);
       this.eyeHeightSmooth = THREE.MathUtils.lerp(this.eyeHeightSmooth, targetEye, eyeAlpha);
 

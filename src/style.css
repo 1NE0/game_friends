@@ -824,3 +824,46 @@ h2 {
   color: #fecaca;
   font-size: 12.5px;
 }
+
+.map-selector {
+  margin: 12px 0;
+  text-align: left;
+}
+
+.map-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.map-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.12s;
+}
+
+.map-card:hover {
+  border-color: #4ade80;
+  transform: translateY(-1px);
+}
+
+.map-card.active {
+  border-color: #facc15;
+  background: rgba(250, 204, 21, 0.14);
+}
+
+.map-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.map-desc {
+  font-size: 11px;
+  color: #cfe0d2;
+  margin-top: 3px;
+  line-height: 1.3;
+}

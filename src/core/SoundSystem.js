@@ -492,6 +492,68 @@ class SoundSystem {
     }
     this.introAudio = null;
   }
+
+  playDogBark(worldPos = null) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || ctx.destination : ctx.destination;
+
+    // Doble ladrido corto ("¡Guau, guau!")
+    for (let i = 0; i < 2; i++) {
+      const t = now + i * 0.19;
+      const osc = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      osc.type = 'sawtooth';
+      osc2.type = 'triangle';
+      osc.frequency.setValueAtTime(240 + i * 25, t);
+      osc.frequency.exponentialRampToValueAtTime(115, t + 0.13);
+      osc2.frequency.setValueAtTime(420 + i * 35, t);
+      osc2.frequency.exponentialRampToValueAtTime(175, t + 0.13);
+
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(680, t);
+      filter.Q.setValueAtTime(2.2, t);
+
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.exponentialRampToValueAtTime(0.32, t + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+
+      osc.connect(filter);
+      osc2.connect(filter);
+      filter.connect(gain);
+      gain.connect(dest);
+      osc.start(t);
+      osc2.start(t);
+      osc.stop(t + 0.16);
+      osc2.stop(t + 0.16);
+    }
+  }
+
+  playWitchSpell(isTransform = false, worldPos = null) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || ctx.destination : ctx.destination;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = isTransform ? 'sine' : 'sawtooth';
+    osc.frequency.setValueAtTime(isTransform ? 520 : 880, now);
+    osc.frequency.exponentialRampToValueAtTime(isTransform ? 980 : 190, now + 0.38);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.28, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+
+    osc.connect(gain);
+    gain.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.44);
+  }
 }
 
 export const soundSystem = new SoundSystem();

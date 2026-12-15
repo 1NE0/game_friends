@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Villagorgona 3D — Rescate en la Selva</title>
-  <link rel="stylesheet" href="/src/style.css" />
+  <link rel="stylesheet" href="/src/style.css?v=20261214" />
   <script type="importmap">
     {
       "imports": {
@@ -116,6 +116,7 @@
         <span><b>R</b> Cargar / Recargar</span>
         <span><b>G</b> Seguir / Esperar</span>
         <span><b>L</b> Linterna</span>
+        <span><b>T</b> Hablar / Ladrar</span>
         <span><b>V</b> Cámara</span>
         <span><b>P / Esc</b> Pausa</span>
       </div>
@@ -139,6 +140,24 @@
         <div class="brief-item">💊 <b>Medicamentos:</b> Entra a las chozas y consigue los <b>4 medicamentos</b> ocultos para poder despertar a <b>Juancho</b>.</div>
         <div class="brief-item">⚠️ <b>La Mujer:</b> Ella lo mantiene vigilado en el ranchón principal. Despiértalo y escóltalo de vuelta a la carretera.</div>
       </div>
+      <div id="map-selector" class="map-selector">
+        <div class="mp-label" style="margin-bottom:6px;">SELECCIONA EL MAPA / NIVEL:</div>
+        <div class="map-grid">
+          <div class="map-card active" data-map="rescue">
+            <div class="map-title">🌲 Nivel 1: Rescate a Juancho</div>
+            <div class="map-desc">Bosque nocturno, aldea indígena y rescate en el ranchón.</div>
+          </div>
+          <div class="map-card" data-map="maze">
+            <div class="map-title">🧱 Nivel 2: El Laberinto Nocturno</div>
+            <div class="map-desc">Laberinto gigante autogenerado con pasillos, mini-salas y la Bruja.</div>
+          </div>
+          <div class="map-card" data-map="slum">
+            <div class="map-title">🏚️ Nivel 3: Barrio Maldito</div>
+            <div class="map-desc">Aldea de callejones y chozas con la Bruja, huesos malditos y su Tótem.</div>
+          </div>
+        </div>
+      </div>
+
       <button id="btn-start" class="primary-btn" disabled>CARGANDO...</button>
       <button id="btn-mp-open" class="secondary-btn hidden">MULTIJUGADOR (SALA)</button>
 
@@ -234,6 +253,6 @@
   </div>
 
   <div id="fade-curtain"></div>
-  <script type="module" src="/src/main.js"></script>
+  <script type="module" src="/src/main.js?v=20261214"></script>
 </body>
 </html>

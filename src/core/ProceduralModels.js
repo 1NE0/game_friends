@@ -397,10 +397,139 @@ export function createMedicineCrate() {
   return enableShadows(group);
 }
 
+function createDog() {
+  const root = new THREE.Group();
+  const furMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.88 });
+  const bellyMat = new THREE.MeshStandardMaterial({ color: 0xc89b6e, roughness: 0.9 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e140e, roughness: 0.7 });
+  const collarMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.5 });
+
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.set(0, 0.38, 0);
+  root.add(bodyPivot);
+
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.26, 0.62), furMat);
+  bodyPivot.add(torso);
+
+  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.34), bellyMat);
+  chest.position.set(0, -0.07, 0.12);
+  bodyPivot.add(chest);
+
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.14, 0.06, 10), collarMat);
+  collar.rotation.x = Math.PI / 2.6;
+  collar.position.set(0, 0.08, 0.28);
+  bodyPivot.add(collar);
+
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.14, 0.34);
+  bodyPivot.add(headPivot);
+
+  const skull = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.20, 0.24), furMat);
+  headPivot.add(skull);
+
+  const snout = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.09, 0.16), bellyMat);
+  snout.position.set(0, -0.02, 0.16);
+  headPivot.add(snout);
+
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, 0.04), darkMat);
+  nose.position.set(0, 0.0, 0.24);
+  headPivot.add(nose);
+
+  const jawPivot = new THREE.Group();
+  jawPivot.position.set(0, -0.06, 0.08);
+  headPivot.add(jawPivot);
+  const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, 0.14), bellyMat);
+  jaw.position.set(0, 0, 0.06);
+  jawPivot.add(jaw);
+
+  const earGeo = new THREE.BoxGeometry(0.06, 0.12, 0.07);
+  const earL = new THREE.Mesh(earGeo, darkMat);
+  earL.position.set(-0.10, 0.10, -0.02);
+  earL.rotation.z = 0.25;
+  const earR = new THREE.Mesh(earGeo, darkMat);
+  earR.position.set(0.10, 0.10, -0.02);
+  earR.rotation.z = -0.25;
+  headPivot.add(earL, earR);
+
+  const eyeGeo = new THREE.SphereGeometry(0.022, 6, 6);
+  const eyeL = new THREE.Mesh(eyeGeo, darkMat);
+  eyeL.position.set(-0.065, 0.04, 0.12);
+  const eyeR = new THREE.Mesh(eyeGeo, darkMat);
+  eyeR.position.set(0.065, 0.04, 0.12);
+  headPivot.add(eyeL, eyeR);
+
+  const tailPivot = new THREE.Group();
+  tailPivot.position.set(0, 0.08, -0.31);
+  bodyPivot.add(tailPivot);
+  const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.04, 0.28, 6), furMat);
+  tail.rotation.x = -Math.PI / 3;
+  tail.position.set(0, 0.09, -0.10);
+  tailPivot.add(tail);
+
+  const legGeo = new THREE.BoxGeometry(0.09, 0.34, 0.09);
+  const makeLeg = (x, z) => {
+    const p = new THREE.Group();
+    p.position.set(x, -0.06, z);
+    const m = new THREE.Mesh(legGeo, furMat);
+    m.position.y = -0.16;
+    p.add(m);
+    bodyPivot.add(p);
+    return p;
+  };
+  const flLeg = makeLeg(-0.10, 0.22);
+  const frLeg = makeLeg(0.10, 0.22);
+  const blLeg = makeLeg(-0.10, -0.22);
+  const brLeg = makeLeg(0.10, -0.22);
+
+  root.userData.dogRig = { bodyPivot, headPivot, jawPivot, tailPivot, flLeg, frLeg, blLeg, brLeg };
+  return enableShadows(root);
+}
+
+function createWitch() {
+  const witch = createHumanoid({
+    shirtColor: 0x3b0764,
+    pantsColor: 0x1e1b4b,
+    skinColor: 0x86efac,
+    role: 'witch',
+  });
+  const hatMat = new THREE.MeshStandardMaterial({ color: 0x1e1b4b, roughness: 0.75 });
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x581c87, emissiveIntensity: 0.6 });
+  const headGroup = witch.userData.rig?.headGroup;
+  if (headGroup) {
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.04, 14), hatMat);
+    brim.position.y = 0.16;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.48, 14), hatMat);
+    cone.position.y = 0.40;
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.20, 0.06, 14), bandMat);
+    band.position.y = 0.20;
+    headGroup.add(brim, cone, band);
+  }
+  const rightArm = witch.userData.rig?.rightArmPivot;
+  if (rightArm) {
+    const staff = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.03, 1.55, 8),
+      new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.85 })
+    );
+    staff.position.set(0, -0.2, 0.26);
+    staff.rotation.x = Math.PI / 5;
+    const orb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0xc084fc, emissive: 0x9333ea, emissiveIntensity: 1.6 })
+    );
+    orb.position.set(0, 0.52, 0.54);
+    rightArm.add(staff, orb);
+  }
+  return witch;
+}
+
 export function createProceduralModel(key, variant = {}) {
   switch (key) {
     case 'player':
       return createHumanoid({ shirtColor: 0x0284c7, pantsColor: 0x1e293b, role: 'player' });
+    case 'dog':
+      return createDog();
+    case 'witch':
+      return createWitch();
     case 'friendCompanion':
       return createHumanoid({
         shirtColor: variant.shirtColor ?? 0xd97706,

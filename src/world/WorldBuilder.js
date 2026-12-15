@@ -63,7 +63,13 @@ export function getForestTrailX(z) {
   return 0;
 }
 
+let customTerrainHeightFn = null;
+export function setCustomTerrainHeightFn(fn) {
+  customTerrainHeightFn = typeof fn === 'function' ? fn : null;
+}
+
 export function getTerrainHeight(x, z) {
+  if (customTerrainHeightFn) return customTerrainHeightFn(x, z);
   // Mantener plana la carretera y suave la red de caminos; colinas en los bordes del bosque
   if (z > 272) return 0;
   const distFromCenter = Math.hypot(x * 0.75, (z + 25) * 0.65);
@@ -235,6 +241,7 @@ export class WorldBuilder {
   }
 
   build() {
+    setCustomTerrainHeightFn(null);
     this.buildSkyAndLights();
     this.loadSkybox();
     this.buildTerrain();

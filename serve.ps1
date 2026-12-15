@@ -75,7 +75,7 @@ try {
                 $Ext = [System.IO.Path]::GetExtension($FullPath).ToLowerInvariant()
                 $Response.ContentType = if ($MimeTypes.ContainsKey($Ext)) { $MimeTypes[$Ext] } else { "application/octet-stream" }
                 if ($Ext -in @('.html', '.js', '.mjs', '.css')) {
-                    $Response.AddHeader("Cache-Control", "no-cache")
+                    $Response.AddHeader("Cache-Control", "no-store, no-cache, must-revalidate")
                 } else {
                     $Response.AddHeader("Cache-Control", "public, max-age=86400")
                 }

@@ -1,7 +1,7 @@
 import { WORLD_BOUNDS } from '../world/WorldBuilder.js';
 
-const CELL_SIZE = 1.5;
-const AGENT_PAD = 0.42;
+const CELL_SIZE = 1.2;
+const AGENT_PAD = 0.14;
 const COLS = Math.ceil((WORLD_BOUNDS.maxX - WORLD_BOUNDS.minX) / CELL_SIZE) + 1;
 const ROWS = Math.ceil((WORLD_BOUNDS.maxZ - WORLD_BOUNDS.minZ) / CELL_SIZE) + 1;
 const TOTAL_CELLS = COLS * ROWS;
@@ -201,6 +201,12 @@ function hasGridLineOfSight(grid, x0, z0, x1, z1) {
     }
   }
   return true;
+}
+
+export function isLineBlockedInGrid(x0, z0, x1, z1, colliders) {
+  if (!colliders || colliders.length === 0) return false;
+  const grid = getNavGrid(colliders);
+  return !hasGridLineOfSight(grid, x0, z0, x1, z1);
 }
 
 const DIRS = [
@@ -437,16 +443,16 @@ export function getNextPathWaypoint(pos, goal, colliders, state, dt) {
 
   const currentWp = state.waypoints[state.index] || goal;
 
-  // Si sigue atascado contra otro actor/esquina, añadir un pequeño desvío perpendicular
+  // Si sigue atascado contra otro actor/esquina, deslizar tangencialmente para rodear el obstáculo
   if (state.sidestepTimer > 0 && state.stuckTimer >= 0.35) {
     const dx = currentWp.x - pos.x;
     const dz = currentWp.z - pos.z;
     const len = Math.hypot(dx, dz) || 1;
-    const perpX = (-dz / len) * state.sidestepDir * 1.4;
-    const perpZ = (dx / len) * state.sidestepDir * 1.4;
+    const perpX = (-dz / len) * state.sidestepDir * 2.4;
+    const perpZ = (dx / len) * state.sidestepDir * 2.4;
     return {
-      x: currentWp.x + perpX,
-      z: currentWp.z + perpZ,
+      x: pos.x + perpX,
+      z: pos.z + perpZ,
     };
   }
 

@@ -9,4 +9,5 @@ public/models/hut/*.fbx
 public/models/palisade/*.fbx
 public/models/car/*.fbx
 public/models/car/*.png
+public/models/sebas/**/*_character_mixamo.fbx
 
