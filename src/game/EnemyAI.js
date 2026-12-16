@@ -7,6 +7,23 @@ import { soundSystem } from '../core/SoundSystem.js';
 import { createPathState, getNextPathWaypoint, isLineBlockedInGrid } from './Pathfinding.js';
 
 const _alertMatCache = new Map();
+let _sharedEnemyUi = null;
+
+function getSharedEnemyUi() {
+  if (!_sharedEnemyUi) {
+    _sharedEnemyUi = {
+      hpBgGeo: new THREE.PlaneGeometry(0.95, 0.11),
+      hpFillGeo: new THREE.PlaneGeometry(0.91, 0.075),
+      hpBgMat: new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.DoubleSide }),
+      hpFillGreen: new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide }),
+      hpFillAmber: new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide }),
+      hpFillRed: new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide }),
+      starGeo: new THREE.OctahedronGeometry(0.11, 0),
+      starMat: new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
+    };
+  }
+  return _sharedEnemyUi;
+}
 
 function createAlertSprite(text, color) {
   const key = `${text}|${color}`;
@@ -126,6 +143,11 @@ export class EnemyAgent {
     this.onAbductStart = null;
     this.onAbductEnd = null;
     this.onFlybyScare = null;
+    this.onCrucifixRepel = null;
+    this.scaredByCrucifix = false;
+    this.quadCarryingCorpse = false;
+    this.eatTarget = null;
+    this.quadScreamFrom = null;
     this.spellCooldown = 0;
     this.spellBeamTimer = 0;
     this.spellBeam = null;
@@ -172,17 +194,12 @@ export class EnemyAgent {
     }
     this.group.add(this.questionSprite, this.alertSprite);
 
-    // Barra de vida 3D encima del enemigo (visible al recibir daño)
+    // Barra de vida 3D encima del enemigo (reutiliza geometrías y materiales compartidos)
+    const uiRes = getSharedEnemyUi();
     this.hpBarGroup = new THREE.Group();
     this.hpBarGroup.position.y = this.isQuadruped ? 1.45 : isBoss ? 2.25 : 2.1;
-    const hpBg = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.95, 0.11),
-      new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.DoubleSide })
-    );
-    this.hpBarFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.91, 0.075),
-      new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide })
-    );
+    const hpBg = new THREE.Mesh(uiRes.hpBgGeo, uiRes.hpBgMat);
+    this.hpBarFill = new THREE.Mesh(uiRes.hpFillGeo, uiRes.hpFillGreen);
     this.hpBarFill.position.z = 0.005;
     this.hpBarGroup.add(hpBg, this.hpBarFill);
     this.hpBarGroup.visible = false;
@@ -192,11 +209,9 @@ export class EnemyAgent {
     this.starsGroup = new THREE.Group();
     this.starsGroup.position.y = this.isQuadruped ? 1.45 : 2.15;
     this.starsGroup.rotation.x = 0.14;
-    const starMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
-    const starGeo = new THREE.OctahedronGeometry(0.11, 0);
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2;
-      const star = new THREE.Mesh(starGeo, starMat);
+      const star = new THREE.Mesh(uiRes.starGeo, uiRes.starMat);
       star.position.set(Math.cos(a) * 0.42, 0, Math.sin(a) * 0.42);
       this.starsGroup.add(star);
     }
@@ -289,10 +304,11 @@ export class EnemyAgent {
       return true; // murió
     }
     const pct = Math.max(0.02, this.hp / this.maxHp);
+    const uiRes = getSharedEnemyUi();
     this.hpBarGroup.visible = true;
     this.hpBarFill.scale.x = pct;
     this.hpBarFill.position.x = -(1 - pct) * 0.455;
-    this.hpBarFill.material.color.setHex(pct > 0.55 ? 0x22c55e : pct > 0.28 ? 0xfacc15 : 0xef4444);
+    this.hpBarFill.material = pct > 0.55 ? uiRes.hpFillGreen : pct > 0.28 ? uiRes.hpFillAmber : uiRes.hpFillRed;
     this.hitTimer = this.isQuadruped ? 0.14 : 0.45;
     this.stunTimer = 0;
     if (this.starsGroup) this.starsGroup.visible = false;
@@ -301,7 +317,11 @@ export class EnemyAgent {
     this.pendingAttackTarget = null;
     this.state = 'ALERT';
     this.suspicion = 1;
-    if (this.isQuadruped && this.quadPhase === 'STALK') {
+    if (this.isQuadruped && this.quadPhase === 'EAT') {
+      this.eatTarget = null;
+      this.quadCarryingCorpse = false;
+      this.enterQuadrupedRetreat(fromPos, 24);
+    } else if (this.isQuadruped && this.quadPhase === 'STALK') {
       const shotDist = fromPos ? this.position.distanceTo(fromPos) : 10;
       if (shotDist < 10) {
         this.enterQuadrupedRetreat(fromPos);
@@ -332,6 +352,10 @@ export class EnemyAgent {
       this.quadFlybyCooldown = 3.5;
       this.quadAbductCooldown = 4.0;
       this.quadAbductDamageTaken = 0;
+      this.scaredByCrucifix = false;
+      this.quadCarryingCorpse = false;
+      this.eatTarget = null;
+      this.quadScreamFrom = null;
       this.quadBlacklist?.clear();
     }
     this.maxHp = this.isQuadruped ? 520 : this.isBoss ? 240 : 100;
@@ -341,7 +365,7 @@ export class EnemyAgent {
       this.hpBarGroup.visible = false;
       this.hpBarFill.scale.x = 1;
       this.hpBarFill.position.x = 0;
-      this.hpBarFill.material.color.setHex(0x22c55e);
+      this.hpBarFill.material = getSharedEnemyUi().hpFillGreen;
     }
     this.walkSpeed = this.baseWalkSpeed;
     this.chaseSpeed = this.baseChaseSpeed;
@@ -973,59 +997,105 @@ export class EnemyAgent {
     }
     let bestPt = null;
     let bestScore = -Infinity;
-    for (const [cx, cz] of candidates) {
-      let minAllyDist = Infinity;
-      for (const a of allies) {
-        if (!a || a === victim) continue;
-        const d = Math.hypot(cx - a.position.x, cz - a.position.z);
-        if (d < minAllyDist) minAllyDist = d;
+    for (const minDrag of [54, 30]) {
+      for (const [cx, cz] of candidates) {
+        let minAllyDist = Infinity;
+        for (const a of allies) {
+          if (!a || a === victim) continue;
+          const d = Math.hypot(cx - a.position.x, cz - a.position.z);
+          if (d < minAllyDist) minAllyDist = d;
+        }
+        const dragDist = Math.hypot(cx - victim.position.x, cz - victim.position.z);
+        if (dragDist < minDrag) continue;
+        const score = minAllyDist * 1.15 + Math.min(110, dragDist) * 0.75;
+        if (score > bestScore) {
+          bestScore = score;
+          bestPt = [cx, cz];
+        }
       }
-      const dragDist = Math.hypot(cx - victim.position.x, cz - victim.position.z);
-      if (dragDist < 22) continue;
-      const score = minAllyDist + Math.min(48, dragDist) * 0.4;
-      if (score > bestScore) {
-        bestScore = score;
-        bestPt = [cx, cz];
-      }
+      if (bestPt) break;
     }
     if (bestPt) return new THREE.Vector3(bestPt[0], 0, bestPt[1]);
 
     // Respaldo: dirección alejada de amigos dentro de límites
     const ang = Math.random() * Math.PI * 2;
     return new THREE.Vector3(
-      THREE.MathUtils.clamp(victim.position.x + Math.cos(ang) * 34, WORLD_BOUNDS.minX + 12, WORLD_BOUNDS.maxX - 12),
+      THREE.MathUtils.clamp(victim.position.x + Math.cos(ang) * 72, WORLD_BOUNDS.minX + 12, WORLD_BOUNDS.maxX - 12),
       0,
-      THREE.MathUtils.clamp(victim.position.z + Math.sin(ang) * 34, WORLD_BOUNDS.minZ + 12, WORLD_BOUNDS.maxZ - 14)
+      THREE.MathUtils.clamp(victim.position.z + Math.sin(ang) * 72, WORLD_BOUNDS.minZ + 12, 244)
     );
   }
 
-  enterQuadrupedRetreat(awayFromPos = null) {
+  enterQuadrupedRetreat(awayFromPos = null, distance = 18) {
     this.quadPhase = 'RETREAT';
-    this.quadPhaseTimer = 2.4;
+    this.quadPhaseTimer = distance > 20 ? 4.2 : 2.4;
     this.quadStuckTimer = 0;
     this.quadStalkPatience = Math.max(this.quadStalkPatience, 3.8 + Math.random() * 2.2);
     const ax = awayFromPos ? this.position.x - awayFromPos.x : Math.sin(this.yaw + Math.PI);
     const az = awayFromPos ? this.position.z - awayFromPos.z : Math.cos(this.yaw + Math.PI);
-    const baseAng = Math.atan2(ax, az) + (Math.random() - 0.5) * 1.1;
+    const baseAng = Math.atan2(ax, az) + (Math.random() - 0.5) * 0.85;
     this.quadRetreatPos.set(
-      THREE.MathUtils.clamp(this.position.x + Math.sin(baseAng) * 18, WORLD_BOUNDS.minX + 10, WORLD_BOUNDS.maxX - 10),
+      THREE.MathUtils.clamp(this.position.x + Math.sin(baseAng) * distance, WORLD_BOUNDS.minX + 10, WORLD_BOUNDS.maxX - 10),
       0,
-      THREE.MathUtils.clamp(this.position.z + Math.cos(baseAng) * 18, WORLD_BOUNDS.minZ + 10, 246)
+      THREE.MathUtils.clamp(this.position.z + Math.cos(baseAng) * distance, WORLD_BOUNDS.minZ + 10, 246)
     );
+  }
+
+  repelWithCrucifix(fromPos, holder = null) {
+    if (!this.isQuadruped || this.dead || this.quadPhase === 'SCREAM' || this.scaredByCrucifix) return false;
+    if (this.abductTarget) {
+      this.releaseQuadrupedVictim(true);
+    }
+    this.eatTarget = null;
+    this.quadCarryingCorpse = false;
+    if (holder) {
+      this.quadBlacklist.set(holder, this.animTime + 14.0);
+    }
+    if (this.quadTarget === holder) {
+      this.quadTarget = null;
+    }
+    this.scaredByCrucifix = true;
+    this.quadPhase = 'SCREAM';
+    this.quadPhaseTimer = 1.15;
+    this.quadScreamFrom = fromPos ? fromPos.clone() : null;
+    this.actionSeq++;
+    this.quadFlybyCooldown = Math.max(this.quadFlybyCooldown, 10.0);
+    soundSystem.playCrucifixRepel(this.position);
+    this.onCrucifixRepel?.(this, holder);
+    return true;
   }
 
   releaseQuadrupedVictim(rescued = false) {
     if (!this.abductTarget) return;
     const v = this.abductTarget;
+    const wasCorpse = this.quadCarryingCorpse;
     this.abductTarget = null;
+    this.quadCarryingCorpse = false;
     if (v.abductedBy === this) v.abductedBy = null;
     resolveCircleCollisions(v.position, 0.48, this.world.colliders);
     v.position.y = getTerrainHeight(v.position.x, v.position.z);
+    if (v.group && v.position) v.group.position.copy(v.position);
     this.quadAbductCooldown = 14;
-    if (!rescued && typeof v.takeDamage === 'function') {
+    if (!rescued && !wasCorpse && typeof v.takeDamage === 'function') {
       v.takeDamage(18);
     }
-    this.onAbductEnd?.(v, rescued);
+    if (!wasCorpse) {
+      this.onAbductEnd?.(v, rescued);
+    }
+    return v;
+  }
+
+  startCorpseCarryForEat(corpse, allies = []) {
+    if (!corpse || corpse.beingCarried || corpse.abductedBy || corpse.eatenByQuadruped) return false;
+    this.abductTarget = corpse;
+    this.quadCarryingCorpse = true;
+    corpse.abductedBy = this;
+    this.quadDropPos.copy(this.pickDistantDropSpot(corpse, allies));
+    this.quadPhase = 'ABDUCT';
+    this.quadPhaseTimer = 5.4;
+    this.quadAbductDamageTaken = 0;
+    this.attackAnimTimer = 0;
+    return true;
   }
 
   updateQuadruped(dt, player, companions = [], friend = null, onCompanionKilled, onRemoteAttacked, allEnemies = []) {
@@ -1050,7 +1120,10 @@ export class EnemyAgent {
             friend.takeDamage(this.damage);
           } else if (hitTarget?.takeDamage) {
             const res = hitTarget.takeDamage(this.damage);
-            if (res === 'DEAD' && onCompanionKilled) onCompanionKilled(hitTarget.name);
+            if (res === 'DEAD') {
+              if (onCompanionKilled) onCompanionKilled(hitTarget.name);
+              this.startCorpseCarryForEat(hitTarget, [player, ...companions]);
+            }
           } else if (hitTarget?.id && onRemoteAttacked) {
             onRemoteAttacked(hitTarget.id, this.damage, false);
           }
@@ -1059,7 +1132,7 @@ export class EnemyAgent {
     }
 
     const inForestZone = (a) => {
-      if (!a || a.dead || a.isDog || a.beingCarried || a.abductedBy) return false;
+      if (!a || a.dead || a.alive === false || a.isDog || a.beingCarried || a.abductedBy) return false;
       if (a.mode === 'WAIT' && a.position.z > 246) return false;
       if (a.position.z > 256) return false;
       const blockedUntil = this.quadBlacklist.get(a) ?? 0;
@@ -1104,25 +1177,81 @@ export class EnemyAgent {
       this.quadTarget = best;
     }
 
+    if (this.quadPhaseTimer <= 0 && this.scaredByCrucifix && this.quadPhase !== 'SCREAM') {
+      this.scaredByCrucifix = false;
+    }
+
+    // Si algún jugador lleva el Crucifijo colocado/equipado en la mano cerca (<16.5m), el cuadrúpedo grita (scream) y huye
+    if (!this.scaredByCrucifix && this.quadPhase !== 'SCREAM') {
+      const holders = [player, ...companions].filter(
+        (a) => a && !a.dead && a.alive !== false && !a.isDog && (a.hasCrucifixActive?.() || a.hasCrucifixActive === true)
+      );
+      for (const h of holders) {
+        const dH = Math.hypot(h.position.x - this.position.x, h.position.z - this.position.z);
+        if (dH <= 16.5) {
+          this.repelWithCrucifix(h.position, h);
+          break;
+        }
+      }
+    }
+
     let moveState = 'walk';
     let didMoveStep = false;
     const victim = this.abductTarget || this.quadTarget;
     const victimIsPlayer = victim === player;
 
-    if (this.quadPhase === 'ABDUCT' && this.abductTarget) {
+    if (this.quadPhase === 'SCREAM') {
+      this.state = 'ALERT';
+      if (this.quadScreamFrom) {
+        this.faceDirection(this.quadScreamFrom.x - this.position.x, this.quadScreamFrom.z - this.position.z, dt * 14);
+      }
+      moveState = 'scream';
+      if (this.quadPhaseTimer <= 0) {
+        this.enterQuadrupedRetreat(this.quadScreamFrom || player.position, 32);
+      }
+    } else if (this.quadPhase === 'EAT') {
+      const corpse = this.eatTarget;
+      const distCorpse = corpse ? Math.hypot(corpse.position.x - this.position.x, corpse.position.z - this.position.z) : Infinity;
+      if (!corpse || corpse.beingCarried || distCorpse > 4.5 || this.quadPhaseTimer <= 0) {
+        if (corpse && this.quadPhaseTimer <= 0) corpse.eatenByQuadruped = true;
+        this.eatTarget = null;
+        this.quadCarryingCorpse = false;
+        this.quadTarget = null;
+        this.enterQuadrupedRetreat(this.position, 22);
+      } else {
+        this.state = 'ALERT';
+        this.faceDirection(corpse.position.x - this.position.x, corpse.position.z - this.position.z, dt * 10);
+        if (distCorpse > 1.1) {
+          this.moveToward(corpse.position, 4.5, dt);
+          didMoveStep = true;
+        }
+        moveState = 'eat';
+      }
+    } else if (this.quadPhase === 'ABDUCT' && this.abductTarget) {
       const v = this.abductTarget;
-      if (v.dead || v.isDog) {
+      if (!this.quadCarryingCorpse && (v.dead || v.alive === false || v.isDog)) {
         this.releaseQuadrupedVictim(true);
         this.enterQuadrupedRetreat(this.position);
       } else {
         this.state = 'ALERT';
-        this.moveToward(this.quadDropPos, 8.6, dt);
+        // Al secuestrar corre mucho más rápido que jugadores (8.8) y amigos (8.2) para llevárselo lejos
+        this.moveToward(this.quadDropPos, 13.2, dt);
         didMoveStep = true;
         moveState = 'carry';
         const distToDrop = Math.hypot(this.quadDropPos.x - this.position.x, this.quadDropPos.z - this.position.z);
-        if (this.quadPhaseTimer <= 0 || (distToDrop < 2.8 && this.quadPhaseTimer < 2.8)) {
-          this.releaseQuadrupedVictim(false);
-          this.enterQuadrupedRetreat(v.position);
+        const arrivalLimit = this.quadCarryingCorpse ? 4.2 : 5.6;
+        if (this.quadPhaseTimer <= 0 || (distToDrop < 3.0 && this.quadPhaseTimer < arrivalLimit)) {
+          const wasCorpse = this.quadCarryingCorpse;
+          const dropped = this.releaseQuadrupedVictim(wasCorpse);
+          if (dropped && (wasCorpse || (dropped !== player && (dropped.dead || dropped.alive === false)))) {
+            this.eatTarget = dropped;
+            this.quadPhase = 'EAT';
+            this.quadPhaseTimer = 4.5;
+            soundSystem.playQuadrupedStalk(this.position);
+            moveState = 'eat';
+          } else {
+            this.enterQuadrupedRetreat(v.position);
+          }
         }
       }
     } else if (this.quadPhase === 'FLYBY' && victim) {
@@ -1136,10 +1265,11 @@ export class EnemyAgent {
       }
     } else if (this.quadPhase === 'RETREAT') {
       this.state = 'PATROL';
-      this.moveToward(this.quadRetreatPos, 9.6, dt);
+      this.moveToward(this.quadRetreatPos, this.scaredByCrucifix ? 12.6 : 9.6, dt);
       didMoveStep = true;
       moveState = 'run';
       if (this.quadPhaseTimer <= 0 || Math.hypot(this.quadRetreatPos.x - this.position.x, this.quadRetreatPos.z - this.position.z) < 2.2) {
+        this.scaredByCrucifix = false;
         this.quadPhase = victim ? 'STALK' : 'PATROL';
       }
     } else if (this.quadPhase === 'STRIKE' && victim) {
@@ -1165,7 +1295,7 @@ export class EnemyAgent {
           victim.abductedBy = this;
           this.quadDropPos.copy(this.pickDistantDropSpot(victim, [player, ...companions]));
           this.quadPhase = 'ABDUCT';
-          this.quadPhaseTimer = 4.6;
+          this.quadPhaseTimer = 7.8;
           this.quadAbductDamageTaken = 0;
           soundSystem.playQuadrupedScreech(this.position);
           this.onAbductStart?.(victim);
@@ -1320,7 +1450,12 @@ export class EnemyAgent {
         time: this.animTime,
         dt,
         actionToken: this.actionSeq,
-        speedScale: moveState === 'run' || moveState === 'walk' ? Math.max(0.65, this.lastMoveRatio) : 1,
+        speedScale:
+          moveState === 'carry'
+            ? 1.38
+            : moveState === 'run' || moveState === 'walk'
+            ? Math.max(0.65, this.lastMoveRatio)
+            : 1,
       });
     }
 
@@ -1447,7 +1582,54 @@ export function createVillageEnemies(scene, world) {
   return { enemies, wifeBoss };
 }
 
+let _demonPool = [];
+let _demonPoolScene = null;
+
+export function clearDemonPool() {
+  for (const d of _demonPool) {
+    if (d.group?.parent) d.group.parent.remove(d.group);
+  }
+  _demonPool = [];
+  _demonPoolScene = null;
+}
+
+/**
+ * Pre-clona e instancia en la escena un pool de demonios ocultos durante la carga
+ * para que la horda no cause tirones por SkeletonUtils.clone() ni compilación WebGL.
+ */
+export function prewarmDemonPool(scene, world, count = 12) {
+  if (_demonPoolScene !== scene) {
+    clearDemonPool();
+    _demonPoolScene = scene;
+  }
+  while (_demonPool.length < count) {
+    const demon = new EnemyAgent(scene, world, {
+      id: `demon-pool-${_demonPool.length}`,
+      isBoss: false,
+      modelKey: 'warriorDemon',
+      patrolPoints: [[0, -50], [0, -45]],
+      speed: 2.9,
+      chaseSpeed: 6.2,
+      damage: 15,
+    });
+    demon.isTransformed = true;
+    demon.isReinforcement = true;
+    demon.maxHp = 135;
+    demon.hp = 135;
+    demon.group.visible = false;
+    demon.group.traverse((obj) => {
+      if (obj.isMesh) obj.castShadow = false;
+    });
+    _demonPool.push(demon);
+  }
+  return _demonPool;
+}
+
 export function spawnDemonReinforcements(scene, world, playerPos, lookDir, count = 16) {
+  if (_demonPoolScene !== scene) {
+    clearDemonPool();
+    _demonPoolScene = scene;
+  }
   const valid = [];
   // Generar puntos en anillo alrededor de la posición actual (24..40m), nunca justo enfrente
   for (let attempt = 0; attempt < count * 5 && valid.length < count; attempt++) {
@@ -1467,23 +1649,34 @@ export function spawnDemonReinforcements(scene, world, playerPos, lookDir, count
   const spawned = [];
   for (let i = 0; i < valid.length; i++) {
     const [sx, sz] = valid[i];
-    const demon = new EnemyAgent(scene, world, {
-      id: `demon-wave-${Date.now()}-${i}`,
-      isBoss: false,
-      modelKey: 'warriorDemon',
-      patrolPoints: [[sx, sz], [playerPos.x, playerPos.z]],
-      speed: 2.9,
-      chaseSpeed: 6.2,
-      damage: 15,
-    });
-    demon.isTransformed = true;
-    demon.isReinforcement = true;
-    demon.maxHp = 135;
-    demon.hp = 135;
-    // Evitar 20+ pases extra de shadow map skinned en horda
-    demon.group.traverse((obj) => {
-      if (obj.isMesh) obj.castShadow = false;
-    });
+    let demon = _demonPool.length > 0 ? _demonPool.pop() : null;
+    if (demon) {
+      demon.id = `demon-wave-${Date.now()}-${i}`;
+      demon.patrolPoints = [new THREE.Vector3(sx, 0, sz), new THREE.Vector3(playerPos.x, 0, playerPos.z)];
+      demon.reset();
+      demon.isTransformed = true;
+      demon.isReinforcement = true;
+      demon.maxHp = 135;
+      demon.hp = 135;
+      demon.group.visible = true;
+    } else {
+      demon = new EnemyAgent(scene, world, {
+        id: `demon-wave-${Date.now()}-${i}`,
+        isBoss: false,
+        modelKey: 'warriorDemon',
+        patrolPoints: [[sx, sz], [playerPos.x, playerPos.z]],
+        speed: 2.9,
+        chaseSpeed: 6.2,
+        damage: 15,
+      });
+      demon.isTransformed = true;
+      demon.isReinforcement = true;
+      demon.maxHp = 135;
+      demon.hp = 135;
+      demon.group.traverse((obj) => {
+        if (obj.isMesh) obj.castShadow = false;
+      });
+    }
     demon.triggerFuryAlert(playerPos);
     spawned.push(demon);
   }

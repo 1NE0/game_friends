@@ -558,7 +558,55 @@ export function createProceduralModel(key, variant = {}) {
       return createHut({ isBossHut: Boolean(variant.isBossHut), scale: variant.scale ?? 1 });
     case 'medicine':
       return createMedicineCrate();
+    case 'crucifix':
+      return createCrucifixMesh();
     default:
       return new THREE.Group();
   }
+}
+
+/**
+ * Construye un crucifijo 3D de madera oscura con incrustaciones doradas y aureola central.
+ */
+export function createCrucifixMesh({ scale = 1, emissiveIntensity = 0.45 } = {}) {
+  const group = new THREE.Group();
+
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: 0x451a03,
+    roughness: 0.65,
+    metalness: 0.08,
+  });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    emissive: 0xd97706,
+    emissiveIntensity,
+    roughness: 0.28,
+    metalness: 0.85,
+  });
+
+  // Poste vertical de madera + lámina dorada central
+  const vWood = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.72, 0.065), woodMat);
+  vWood.position.y = 0.36;
+  const vGold = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.64, 0.078), goldMat);
+  vGold.position.y = 0.36;
+
+  // Travesaño horizontal de madera + lámina dorada
+  const hWood = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.1, 0.065), woodMat);
+  hWood.position.y = 0.48;
+  const hGold = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.04, 0.078), goldMat);
+  hGold.position.y = 0.48;
+
+  // Remates dorados en las puntas y aro sagrado en la intersección
+  const capGeo = new THREE.BoxGeometry(0.125, 0.04, 0.082);
+  const topCap = new THREE.Mesh(capGeo, goldMat);
+  topCap.position.y = 0.72;
+  const botCap = new THREE.Mesh(capGeo, goldMat);
+  botCap.position.y = 0.02;
+
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.014, 8, 20), goldMat);
+  halo.position.set(0, 0.48, 0.01);
+
+  group.add(vWood, vGold, hWood, hGold, topCap, botCap, halo);
+  group.scale.setScalar(scale);
+  return group;
 }

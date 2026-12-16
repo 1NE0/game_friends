@@ -243,6 +243,14 @@ export class CompanionAgent {
         updateCharacterAnimation(this.instance, { state: 'carried', time: this.animTime, dt });
         return;
       }
+      if (this.abductedBy && !this.abductedBy.dead && this.abductedBy.abductTarget === this) {
+        this.group.position.copy(this.position);
+        this.group.rotation.y = this.abductedBy.yaw + Math.PI;
+        if (this.gunMesh) this.gunMesh.visible = false;
+        this.currentAnimState = 'abducted';
+        updateCharacterAnimation(this.instance, { state: 'abducted', time: this.animTime, dt });
+        return;
+      }
       this.position.y = getTerrainHeight(this.position.x, this.position.z);
       this.group.position.copy(this.position);
       this.currentAnimState = 'death';

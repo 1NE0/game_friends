@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { modelRegistry } from '../core/ModelRegistry.js';
+import { createCrucifixMesh } from '../core/ProceduralModels.js';
 
 export const WORLD_BOUNDS = {
   minX: -120,
@@ -8,6 +9,37 @@ export const WORLD_BOUNDS = {
   minZ: -142,
   maxZ: 302,
 };
+
+export function createCrucifixPickup(scene, id, x, y, z) {
+  const group = new THREE.Group();
+
+  const cross = createCrucifixMesh({ scale: 1.05, emissiveIntensity: 0.65 });
+  cross.position.y = 0.36;
+  cross.rotation.y = 0.25;
+
+  const pedestal = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.22, 0.28, 0.22, 8),
+    new THREE.MeshStandardMaterial({ color: 0x44403c, roughness: 0.92 })
+  );
+  pedestal.position.y = 0.11;
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.32, 0.42, 18),
+    new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.82,
+    })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.025;
+
+  group.add(pedestal, cross, ring);
+  group.position.set(x, y, z);
+  scene.add(group);
+  return { id, x, z, collected: false, mesh: group, spinMesh: cross };
+}
 
 /**
  * Crea un objeto recolectable en el suelo para construir vendas ('cloth' o 'alcohol').
@@ -347,6 +379,7 @@ export class WorldBuilder {
     this.craftPickups = [];
     this.medkitPickups = [];
     this.gunBoxPickups = [];
+    this.crucifixPickups = [];
     this.exitZone = new THREE.Vector3(0, 0, 284);
     this.exitBeacon = null;
     this.signPosition = new THREE.Vector3(0, 0, 68);
@@ -395,6 +428,7 @@ export class WorldBuilder {
       craftPickups: this.craftPickups,
       medkitPickups: this.medkitPickups,
       gunBoxPickups: this.gunBoxPickups,
+      crucifixPickups: this.crucifixPickups,
       exitZone: this.exitZone,
       exitBeacon: this.exitBeacon,
       torches: this.torches,
@@ -558,12 +592,12 @@ export class WorldBuilder {
       this.scene.add(post, ref);
     }
 
-    // Carro parqueado paralelo a la carretera al lado del inicio
+    // Carro parqueado limpiamente sobre el carril derecho siguiendo la dirección de la carretera (eje X)
     const carInst = modelRegistry.spawn('car');
     const carX = 7.5;
-    const carZ = 282.2;
+    const carZ = 285.6;
     carInst.group.position.set(carX, 0.04, carZ);
-    carInst.group.rotation.y = Math.PI / 2;
+    carInst.group.rotation.y = 0;
     this.scene.add(carInst.group);
     this.cullables.push({ obj: carInst.group, x: carX, z: carZ, maxDistSq: 180 * 180 });
     this.colliders.push({ x: carX - 1.2, z: carZ, radius: 1.25 });
@@ -1033,6 +1067,17 @@ export class WorldBuilder {
       this.gunBoxPickups.push(gb);
     });
 
+    // Crucifijos sagrados (al equiparlos en la mano espantan a los cuadrúpedos)
+    const crucifixCoords = [
+      [-2.2, 264],
+      [11.5, 6],
+    ];
+    crucifixCoords.forEach(([cx, cz], idx) => {
+      const cr = createCrucifixPickup(this.scene, `crucifix-${idx}`, cx, getTerrainHeight(cx, cz), cz);
+      this.cullables.push({ obj: cr.mesh, x: cx, z: cz, maxDistSq: 80 * 80 });
+      this.crucifixPickups.push(cr);
+    });
+
     // Cajas de madera (cobertura) y basura/escombros alrededor de la aldea
     const boxPlacements = [
       [-12, 16, 0.3], [14, 12, 1.1], [-6, -18, 0.7], [8, -14, -0.4],
@@ -1316,13 +1361,13 @@ export class WorldBuilder {
     fire.position.y = 0.52;
     group.add(fire);
 
+    // Mantener PointLight directo en escena (fuera de cullables) para nunca cambiar NUM_POINT_LIGHTS al caminar
     const light = new THREE.PointLight(0xff7b29, 6.2, 34, 1.4);
-    light.position.y = 1.5;
-    group.add(light);
+    light.position.set(x, 1.5, z);
+    this.scene.add(light);
 
     this.scene.add(group);
     this.colliders.push({ x, z, radius: 1.1 });
-    // No ocultar PointLight con .visible para evitar recompilación de shaders; se atenúa su intensity por distancia
     this.cullables.push({ obj: group, x, z, maxDistSq: 95 * 95 });
     this.torches.push({ light, flame: fire, x, z, baseIntensity: 6.2, phase: Math.random() * 10 });
   }

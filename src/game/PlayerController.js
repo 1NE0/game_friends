@@ -3,6 +3,7 @@ import { modelRegistry } from '../core/ModelRegistry.js';
 import { getTerrainHeight, WORLD_BOUNDS } from '../world/WorldBuilder.js';
 import { attachShotgunToGroup, updateCharacterAnimation, updateGroupGunTransform } from './AnimationHelper.js';
 import { soundSystem } from '../core/SoundSystem.js';
+import { createCrucifixMesh } from '../core/ProceduralModels.js';
 
 const COLLIDER_GRID_CACHE = new WeakMap();
 const GRID_CELL = 12;
@@ -102,6 +103,12 @@ export class PlayerController {
     this.vskShootTimer = 0;
     this.vskReloadTimer = 0;
     this.vskActiveClipKey = null;
+    this.hasCrucifix = false;
+    this.crucifixUses = 0;
+    this.maxCrucifixUses = 3;
+    this.crucifixThrustTimer = 0;
+    this.crucifixBurnTimer = 0;
+    this.crucifixBurnCooldown = 0;
     this.hotbar = [null, null, null, null, null];
     this.backpack = new Array(10).fill(null);
     this.activeSlot = 0;
@@ -137,6 +144,29 @@ export class PlayerController {
     this.muzzleFlashMesh.position.set(0.03, -0.14, -0.85);
     this.muzzleFlashMesh.visible = false;
     this.camera.add(this.muzzleFlash, this.muzzleFlashMesh);
+
+    // Viewmodel de Crucifijo en primera persona + llama de consumo y aura cálida
+    this.crucifixView = createCrucifixMesh({ scale: 0.34, emissiveIntensity: 0.65 });
+    this.crucifixView.position.set(0.24, -0.25, -0.44);
+    this.crucifixView.rotation.set(-0.08, -0.18, 0.04);
+    this.crucifixView.visible = false;
+
+    this.crucifixFlame = new THREE.Group();
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0xff5a00, transparent: true, opacity: 0.88, depthWrite: false });
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.92, depthWrite: false });
+    for (const [fx, fy, sc] of [[0, 0.36, 1.0], [-0.14, 0.48, 0.72], [0.14, 0.48, 0.72]]) {
+      const f1 = new THREE.Mesh(new THREE.ConeGeometry(0.14 * sc, 0.42 * sc, 7), flameMat);
+      f1.position.set(fx, fy + 0.14, 0.02);
+      const f2 = new THREE.Mesh(new THREE.ConeGeometry(0.08 * sc, 0.28 * sc, 6), coreMat);
+      f2.position.set(fx, fy + 0.1, 0.03);
+      this.crucifixFlame.add(f1, f2);
+    }
+    this.crucifixFlame.visible = false;
+    this.crucifixView.add(this.crucifixFlame);
+
+    this.crucifixLight = new THREE.PointLight(0xfacc15, 0, 6.5, 1.5);
+    this.crucifixLight.position.set(0.22, -0.05, -0.52);
+    this.camera.add(this.crucifixView, this.crucifixLight);
 
     // Linterna de Sebas (haz potente para cortar la oscuridad)
     this.flashlight = new THREE.SpotLight(0xfff4d6, 24, 46, Math.PI / 5.5, 0.45, 1.15);
@@ -339,6 +369,20 @@ export class PlayerController {
     this.vskShootTimer = 0;
     this.vskReloadTimer = 0;
     this.vskActiveClipKey = null;
+    this.hasCrucifix = false;
+    this.crucifixUses = 0;
+    this.crucifixThrustTimer = 0;
+    this.crucifixBurnTimer = 0;
+    this.crucifixBurnCooldown = 0;
+    if (this.crucifixView) {
+      this.crucifixView.visible = false;
+      this.crucifixView.scale.setScalar(0.34);
+    }
+    if (this.crucifixFlame) this.crucifixFlame.visible = false;
+    if (this.crucifixLight) {
+      this.crucifixLight.intensity = 0;
+      this.crucifixLight.color.setHex(0xfacc15);
+    }
     this.hotbar = [null, null, null, null, null];
     this.backpack = new Array(10).fill(null);
     this.activeSlot = 0;
@@ -587,11 +631,113 @@ export class PlayerController {
     }
     this.updateShotgunView(dt);
     this.updateVskView(dt, isMoving);
+    this.updateCrucifixView(dt, isMoving);
     this.updateCamera(dt);
   }
 
   getEquippedItem() {
     return this.hotbar[this.activeSlot] ?? null;
+  }
+
+  hasCrucifixActive() {
+    return Boolean(
+      !this.isDog &&
+      !this.dead &&
+      this.hasCrucifix &&
+      this.crucifixUses > 0 &&
+      this.crucifixBurnTimer <= 0 &&
+      this.getEquippedItem() === 'crucifix'
+    );
+  }
+
+  consumeCrucifixUse() {
+    if (!this.hasCrucifix || this.crucifixUses <= 0 || this.crucifixBurnTimer > 0 || this.crucifixBurnCooldown > 0) {
+      return null;
+    }
+    this.crucifixUses = Math.max(0, this.crucifixUses - 1);
+    this.crucifixBurnCooldown = 1.8;
+    this.crucifixThrustTimer = 0.55;
+    if (this.crucifixUses <= 0) {
+      this.crucifixBurnTimer = 1.25;
+      return { remaining: 0, burned: true };
+    }
+    return { remaining: this.crucifixUses, burned: false };
+  }
+
+  updateCrucifixView(dt, isMoving = false) {
+    if (this.crucifixThrustTimer > 0) {
+      this.crucifixThrustTimer = Math.max(0, this.crucifixThrustTimer - dt);
+    }
+    if (this.crucifixBurnCooldown > 0) {
+      this.crucifixBurnCooldown = Math.max(0, this.crucifixBurnCooldown - dt);
+    }
+    if (this.crucifixBurnTimer > 0) {
+      this.crucifixBurnTimer = Math.max(0, this.crucifixBurnTimer - dt);
+      const frac = this.crucifixBurnTimer / 1.25;
+      if (this.crucifixView) {
+        this.crucifixView.visible = !this.isDog && this.firstPerson && !this.dead;
+        this.crucifixView.scale.setScalar(0.34 * (0.45 + frac * 0.55));
+        this.crucifixView.position.set(
+          0.24 + (Math.random() - 0.5) * 0.015,
+          -0.25 - (1 - frac) * 0.14 + (Math.random() - 0.5) * 0.015,
+          -0.44
+        );
+      }
+      if (this.crucifixFlame) {
+        this.crucifixFlame.visible = true;
+        this.crucifixFlame.scale.setScalar(0.9 + Math.sin(this.animTime * 28) * 0.25);
+        this.crucifixFlame.rotation.y += dt * 7;
+      }
+      if (this.crucifixLight) {
+        this.crucifixLight.color.setHex(0xff5a00);
+        this.crucifixLight.intensity = 7.5 + Math.sin(this.animTime * 34) * 3.0;
+      }
+      if (this.crucifixBurnTimer <= 0) {
+        this.hasCrucifix = false;
+        this.crucifixUses = 0;
+        for (let i = 0; i < this.hotbar.length; i++) {
+          if (this.hotbar[i] === 'crucifix') this.hotbar[i] = null;
+        }
+        for (let i = 0; i < this.backpack.length; i++) {
+          if (this.backpack[i] === 'crucifix') this.backpack[i] = null;
+        }
+        if (this.crucifixView) {
+          this.crucifixView.visible = false;
+          this.crucifixView.scale.setScalar(0.34);
+        }
+        if (this.crucifixFlame) this.crucifixFlame.visible = false;
+        if (this.crucifixLight) {
+          this.crucifixLight.intensity = 0;
+          this.crucifixLight.color.setHex(0xfacc15);
+        }
+      }
+      return;
+    }
+
+    const show =
+      !this.isDog &&
+      this.firstPerson &&
+      this.hasCrucifix &&
+      this.crucifixUses > 0 &&
+      this.getEquippedItem() === 'crucifix' &&
+      !this.carryingFriend &&
+      !this.dead;
+    if (this.crucifixFlame) this.crucifixFlame.visible = false;
+    if (this.crucifixView) {
+      this.crucifixView.visible = show;
+      if (show) {
+        this.crucifixView.scale.setScalar(0.34);
+        const thrust = this.crucifixThrustTimer > 0 ? Math.sin((this.crucifixThrustTimer / 0.55) * Math.PI) : 0;
+        const swayX = isMoving ? Math.sin(this.animTime * 8) * 0.015 : Math.sin(this.animTime * 2) * 0.004;
+        const swayY = isMoving ? Math.abs(Math.cos(this.animTime * 8)) * 0.014 : Math.cos(this.animTime * 1.8) * 0.004;
+        this.crucifixView.position.set(0.24 - thrust * 0.14 + swayX, -0.25 + thrust * 0.09 + swayY, -0.44 - thrust * 0.16);
+        this.crucifixView.rotation.set(-0.08 + thrust * 0.14, -0.18 + thrust * 0.16, 0.04);
+      }
+    }
+    if (this.crucifixLight) {
+      this.crucifixLight.color.setHex(0xfacc15);
+      this.crucifixLight.intensity = show ? 2.6 + Math.sin(this.animTime * 5) * 0.35 : 0;
+    }
   }
 
   triggerShotgunAnim() {

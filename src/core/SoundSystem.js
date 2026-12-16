@@ -420,7 +420,80 @@ class SoundSystem {
   }
 
   playSuspicious() {
-    this.playTone({ freq: 310, endFreq: 420, duration: 0.18, type: 'triangle', gain: 0.09 });
+    // Crujido orgánico breve en la maleza (sin pitidos electrónicos)
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    this.playFilteredNoise({ duration: 0.08, freqStart: 950, freqEnd: 420, q: 2.2, gain: 0.08 });
+  }
+
+  createSpatialPanner(worldPos, maxDistance = 32) {
+    const ctx = this.ctx;
+    if (!ctx || !worldPos) return null;
+    if (this.listenerPos) {
+      const dist = Math.hypot(worldPos.x - this.listenerPos.x, worldPos.z - this.listenerPos.z);
+      if (dist > maxDistance) return null;
+    }
+    const panner = ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'linear';
+    panner.refDistance = 3.5;
+    panner.maxDistance = maxDistance;
+    panner.rolloffFactor = 1.0;
+    if (panner.positionX) {
+      panner.positionX.setValueAtTime(worldPos.x, ctx.currentTime);
+      panner.positionY.setValueAtTime((worldPos.y ?? 0) + 1.3, ctx.currentTime);
+      panner.positionZ.setValueAtTime(worldPos.z, ctx.currentTime);
+    } else if (panner.setPosition) {
+      panner.setPosition(worldPos.x, (worldPos.y ?? 0) + 1.3, worldPos.z);
+    }
+    panner.connect(this.getOutputNode());
+    return panner;
+  }
+
+  getNoiseBuffer(durationSec = 1.6) {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    const len = Math.max(256, Math.floor(ctx.sampleRate * durationSec));
+    if (!this._noiseBuf || this._noiseBuf.length < len) {
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        ch[i] = Math.random() * 2 - 1;
+      }
+      this._noiseBuf = buf;
+    }
+    return this._noiseBuf;
+  }
+
+  playFilteredNoise({ duration = 0.3, freqStart = 600, freqEnd = 220, q = 3.5, gain = 0.14, delay = 0, worldPos = null, maxDistance = 32 } = {}) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return false;
+    const dest = worldPos ? this.createSpatialPanner(worldPos, maxDistance) : this.getOutputNode();
+    if (!dest) return false;
+
+    const buf = this.getNoiseBuffer(Math.max(1.6, duration + 0.1));
+    if (!buf) return false;
+    const t = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(q, t);
+    filter.frequency.setValueAtTime(Math.max(40, freqStart), t);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t + duration);
+
+    const amp = ctx.createGain();
+    amp.gain.setValueAtTime(0.0001, t);
+    amp.gain.exponentialRampToValueAtTime(Math.max(0.002, gain), t + Math.min(0.06, duration * 0.22));
+    amp.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+
+    src.connect(filter);
+    filter.connect(amp);
+    amp.connect(dest);
+    src.start(t);
+    src.stop(t + duration + 0.03);
+    return true;
   }
 
   playAlert(pos = null) {
@@ -757,53 +830,209 @@ class SoundSystem {
   }
 
   playQuadrupedStalk(worldPos = null) {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
-    const now = ctx.currentTime;
-    const out = this.getOutputNode();
-    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
-
-    // Respiración gutural + chasquidos en la oscuridad
-    const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(68, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.55);
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(340, now);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.24, now + 0.12);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(dest);
-    osc.start(now);
-    osc.stop(now + 0.62);
+    if (this.muted) return;
+    if (worldPos && this.playSpatialUrl(SFX_CLIPS.demon_growl_2, worldPos, {
+      volume: 0.42,
+      refDistance: 4,
+      maxDistance: 30,
+      channel: 'monster_roar',
+      channelCooldownSec: 6.5,
+    })) {
+      return;
+    }
+    this.playFilteredNoise({
+      duration: 0.65,
+      freqStart: 220,
+      freqEnd: 95,
+      q: 4.5,
+      gain: 0.16,
+      worldPos,
+      maxDistance: 30,
+    });
   }
 
   playQuadrupedScreech(worldPos = null) {
+    if (this.muted) return;
+    // Sin pitidos de oscilador: usar rugido visceral real + respiración cavernosa
+    const clips = [SFX_CLIPS.demon_giant_roar, SFX_CLIPS.demon_roar_2, SFX_CLIPS.demon_pain];
+    const clip = clips[Math.floor(Math.random() * clips.length)];
+    if (worldPos) {
+      this.playSpatialUrl(clip, worldPos, {
+        volume: 0.88,
+        refDistance: 5,
+        maxDistance: 40,
+        channel: 'monster_roar',
+        channelCooldownSec: 3.5,
+      });
+    } else {
+      this.playSfx('demon_giant_roar', 0.85, 3.5);
+    }
+    this.playFilteredNoise({
+      duration: 0.55,
+      freqStart: 480,
+      freqEnd: 135,
+      q: 3.0,
+      gain: 0.22,
+      worldPos,
+      maxDistance: 36,
+    });
+  }
+
+  /**
+   * Golpe dramático de terror cinematográfico al avistar al monstruo por primera vez.
+   */
+  playMonsterSighting(worldPos = null) {
     const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    if (!ctx || this.muted) return false;
+    if (!this.isChannelAvailable('horror_sting')) return false;
+    this.channelCooldowns.set('horror_sting', performance.now() / 1000 + 18.0);
+
     const now = ctx.currentTime;
     const out = this.getOutputNode();
-    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
 
-    // Chillido agudo + gruñido grave superpuesto al lanzarse o raptar
-    [0, 1].forEach((layer) => {
+    // 1. Sub-bajo cinematográfico ("BRAAAM") con barrido de filtro grave
+    [36.7, 38.9, 55.0].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.84, now + 2.1);
+
+      filter.type = 'lowpass';
+      filter.Q.setValueAtTime(3.2, now);
+      filter.frequency.setValueAtTime(idx === 2 ? 360 : 190, now);
+      filter.frequency.exponentialRampToValueAtTime(58, now + 2.1);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(idx === 2 ? 0.14 : 0.22, now + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 2.2);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(out);
+      osc.start(now);
+      osc.stop(now + 2.25);
+    });
+
+    // 2. Tensión de aire disonante (ruido filtrado estilo arco de violín oscuro)
+    this.playFilteredNoise({ duration: 1.55, freqStart: 520, freqEnd: 1180, q: 7.5, gain: 0.11, delay: 0.04 });
+    this.playFilteredNoise({ duration: 1.35, freqStart: 780, freqEnd: 310, q: 6.5, gain: 0.09, delay: 0.2 });
+
+    // 3. Rugido lejano del monstruo localizado
+    if (worldPos) {
+      this.playSpatialUrl(SFX_CLIPS.demon_distant, worldPos, {
+        volume: 0.58,
+        refDistance: 6,
+        maxDistance: 44,
+        channel: 'monster_roar',
+        channelCooldownSec: 5.0,
+      });
+    }
+    return true;
+  }
+
+  /**
+   * Sonidos ambientales aleatorios de terror en 3D (crujidos, gritos lejanos, ramas, susurros).
+   */
+  playRandomHorrorAmbience(playerPos, playerYaw = 0) {
+    if (this.muted || !playerPos) return false;
+    if (!this.isChannelAvailable('ambient_scare')) return false;
+    this.channelCooldowns.set('ambient_scare', performance.now() / 1000 + 15.0);
+
+    // Colocar el sonido mayormente atrás o a los lados en la oscuridad
+    const behindAngle = playerYaw + (Math.random() < 0.7 ? Math.PI : 0) + (Math.random() - 0.5) * 1.9;
+    const dist = 13 + Math.random() * 14;
+    const pos = {
+      x: playerPos.x - Math.sin(behindAngle) * dist,
+      y: playerPos.y ?? 0,
+      z: playerPos.z - Math.cos(behindAngle) * dist,
+    };
+
+    const kinds = ['creak', 'twig_snap', 'distant_scream', 'whisper'];
+    const kind = kinds[Math.floor(Math.random() * kinds.length)];
+
+    if (kind === 'creak') {
+      // Crujido lento de madera/árbol en el bosque
+      this.playFilteredNoise({ duration: 0.42, freqStart: 310, freqEnd: 165, q: 9.0, gain: 0.22, delay: 0, worldPos: pos, maxDistance: 34 });
+      this.playFilteredNoise({ duration: 0.55, freqStart: 240, freqEnd: 130, q: 10.5, gain: 0.18, delay: 0.34, worldPos: pos, maxDistance: 34 });
+      return true;
+    }
+
+    if (kind === 'twig_snap') {
+      // Chasquido seco de ramas pisadas detrás tuyo
+      this.playFilteredNoise({ duration: 0.045, freqStart: 1650, freqEnd: 620, q: 2.5, gain: 0.28, delay: 0, worldPos: pos, maxDistance: 30 });
+      this.playFilteredNoise({ duration: 0.055, freqStart: 1280, freqEnd: 480, q: 2.8, gain: 0.22, delay: 0.16, worldPos: pos, maxDistance: 30 });
+      return true;
+    }
+
+    if (kind === 'distant_scream') {
+      // Grito o lamento lejano entre los árboles
+      const farPos = {
+        x: playerPos.x - Math.sin(behindAngle) * (dist + 9),
+        y: playerPos.y ?? 0,
+        z: playerPos.z - Math.cos(behindAngle) * (dist + 9),
+      };
+      const url = Math.random() < 0.55 ? SFX_CLIPS.demon_distant : SFX_CLIPS.demon_pain;
+      this.playSpatialUrl(url, farPos, {
+        volume: 0.46,
+        refDistance: 5,
+        maxDistance: 44,
+        channel: 'monster_roar',
+        channelCooldownSec: 6.0,
+      });
+      this.playFilteredNoise({ duration: 1.1, freqStart: 920, freqEnd: 380, q: 5.5, gain: 0.12, delay: 0.1, worldPos: farPos, maxDistance: 44 });
+      return true;
+    }
+
+    // Susurro / jadeo largo en la oscuridad
+    this.playFilteredNoise({ duration: 1.45, freqStart: 780, freqEnd: 320, q: 4.5, gain: 0.16, delay: 0, worldPos: pos, maxDistance: 32 });
+    return true;
+  }
+
+  /**
+   * Acorde resonante sagrado + chillido de dolor cuando el Crucifijo ahuyenta al cuadrúpedo.
+   */
+  playCrucifixRepel(worldPos = null) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    if (!this.isChannelAvailable('crucifix_repel')) return;
+    this.channelCooldowns.set('crucifix_repel', performance.now() / 1000 + 2.5);
+
+    const now = ctx.currentTime;
+    const out = this.getOutputNode();
+    [523.25, 659.25, 783.99].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = layer === 0 ? 'sawtooth' : 'square';
-      osc.frequency.setValueAtTime(layer === 0 ? 540 : 140, now);
-      osc.frequency.exponentialRampToValueAtTime(layer === 0 ? 220 : 65, now + 0.52);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(layer === 0 ? 0.28 : 0.22, now + 0.05);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.04);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.04 + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + idx * 0.04 + 1.25);
       osc.connect(gain);
-      gain.connect(dest);
-      osc.start(now);
-      osc.stop(now + 0.58);
+      gain.connect(out);
+      osc.start(now + idx * 0.04);
+      osc.stop(now + idx * 0.04 + 1.3);
     });
+
+    if (worldPos) {
+      this.playSpatialUrl(SFX_CLIPS.demon_pain, worldPos, {
+        volume: 0.9,
+        refDistance: 5,
+        maxDistance: 42,
+        channel: 'monster_roar',
+        channelCooldownSec: 2.8,
+      });
+    }
+  }
+
+  /**
+   * Sonido de combustión y crujido cuando el Crucifijo se quema al agotarse los 3 usos.
+   */
+  playCrucifixBurn() {
+    if (this.muted) return;
+    this.playFilteredNoise({ duration: 0.95, freqStart: 950, freqEnd: 240, q: 1.8, gain: 0.24, delay: 0 });
+    this.playFilteredNoise({ duration: 0.55, freqStart: 1850, freqEnd: 620, q: 3.2, gain: 0.16, delay: 0.18 });
   }
 }
 

@@ -328,6 +328,7 @@ export class HUDManager {
     if (key === 'shells') return player.shotgunReserve > 0;
     if (key === 'vsk') return Boolean(player.hasVsk);
     if (key === 'vskAmmo') return player.vskReserve > 0;
+    if (key === 'crucifix') return Boolean(player.hasCrucifix && (player.crucifixUses ?? 0) > 0);
     return false;
   }
 
@@ -375,6 +376,10 @@ export class HUDManager {
     if (key === 'vskAmmo') {
       return { icon: '🔋', name: 'Balas VSK', badge: `x${player.vskReserve}` };
     }
+    if (key === 'crucifix') {
+      const uses = player.crucifixUses ?? 0;
+      return { icon: '✝️', name: 'Crucifijo', badge: `${uses}/3`, badgeClass: uses <= 1 ? 'off' : 'on' };
+    }
     return null;
   }
 
@@ -410,7 +415,7 @@ export class HUDManager {
     }
 
     // Sincronizar mochila: quitar ítems en 0 y colocar ítems nuevos en el primer slot vacío
-    const candidateKeys = ['flashlight', 'rocks', 'meds', 'bandages', 'cloth', 'alcohol', 'shotgun', 'shells', 'vsk', 'vskAmmo'];
+    const candidateKeys = ['flashlight', 'rocks', 'meds', 'bandages', 'cloth', 'alcohol', 'shotgun', 'shells', 'vsk', 'vskAmmo', 'crucifix'];
     for (let i = 0; i < player.backpack.length; i++) {
       const k = player.backpack[i];
       if (k && !this.hasItem(k, ctx)) player.backpack[i] = null;

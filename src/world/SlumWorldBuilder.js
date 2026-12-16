@@ -337,15 +337,15 @@ export class SlumWorldBuilder {
     // Carretera asfaltada al Sur desde el borde del mapa (nunca debajo del mapa) + bosque nocturno
     this.buildRoadAndEnvironment(halfX, halfZ, villageSouthZ);
 
-    // Carro en el borde Sur de la aldea
+    // Carro parqueado en el carril derecho de la carretera Sur (siguiendo el eje Z de la vía)
     if (modelRegistry.hasCustomModel('car')) {
       const carInst = modelRegistry.spawn('car');
-      carInst.group.position.set(startX, 0, startZ + 4.5);
+      carInst.group.position.set(startX + 2.2, 0, startZ + 4.5);
       carInst.group.rotation.y = Math.PI / 2;
       this.scene.add(carInst.group);
     }
-    this.colliders.push({ x: startX - 1.2, z: startZ + 4.5, radius: 1.25 });
-    this.colliders.push({ x: startX + 1.2, z: startZ + 4.5, radius: 1.25 });
+    this.colliders.push({ x: startX + 2.2, z: startZ + 3.3, radius: 1.25 });
+    this.colliders.push({ x: startX + 2.2, z: startZ + 5.7, radius: 1.25 });
 
     const exitBeacon = new THREE.Mesh(
       new THREE.CylinderGeometry(1.8, 1.8, 16, 14, 1, true),
@@ -581,6 +581,7 @@ export class SlumWorldBuilder {
       craftPickups: this.craftPickups,
       medkitPickups: this.medkitPickups,
       gunBoxPickups: this.gunBoxPickups,
+      crucifixPickups: [],
       exitZone: this.exitZone,
       exitBeacon: this.exitBeacon,
       torches: this.torches,

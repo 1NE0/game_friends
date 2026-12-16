@@ -58,6 +58,7 @@ export class RemotePlayer {
     this.animState = 'idle';
     this.animTime = Math.random() * 5;
     this.hasShotgunEquipped = false;
+    this.hasCrucifixActive = false;
     this.noiseRadius = 1.2;
 
     this.nameplate = createNameplateSprite(`${this.playerName} (${this.character})`);
@@ -95,6 +96,7 @@ export class RemotePlayer {
     this.carryingFriend = Boolean(data.carry);
     this.animState = data.anim || 'idle';
     this.hasShotgunEquipped = Boolean(data.gun);
+    this.hasCrucifixActive = Boolean(data.crucifix);
     const nextDog = Boolean(data.dog);
     if (nextDog !== this.isDog) {
       this.isDog = nextDog;

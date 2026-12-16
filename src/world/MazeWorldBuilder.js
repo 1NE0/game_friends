@@ -506,6 +506,7 @@ export class MazeWorldBuilder {
       craftPickups: this.craftPickups,
       medkitPickups: this.medkitPickups,
       gunBoxPickups: this.gunBoxPickups,
+      crucifixPickups: [],
       exitZone: this.exitZone,
       exitBeacon: this.exitBeacon,
       torches: this.torches,

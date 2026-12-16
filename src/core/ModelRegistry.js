@@ -213,6 +213,8 @@ const EXTRA_MIXAMO_CLIPS = [
   { name: 'walk', url: '/models/monster_cuadruped/avanzar lento.fbx', scope: 'quadruped' },
   { name: 'attack', url: '/models/monster_cuadruped/punch.fbx', scope: 'quadruped' },
   { name: 'carry', url: '/models/monster_cuadruped/carry in hand.fbx', scope: 'quadruped' },
+  { name: 'scream', url: '/models/monster_cuadruped/scream.fbx', scope: 'quadruped' },
+  { name: 'eat', url: '/models/monster_cuadruped/biting comiendo.fbx', scope: 'quadruped' },
 ];
 
 function normalizeBoneName(name) {
@@ -819,9 +821,13 @@ class ModelRegistry {
       const customMat = cfg.textures ? await this.loadPbrMaterial(cfg.textures) : null;
 
       const isViewModel = key === 'shotgunView' || key === 'vskView';
+      const skipShadowKeys = new Set([
+        'bush', 'campfire', 'medicine', 'ammoShells', 'medkit', 'gunBox', 'crate', 'shotgunPickup', 'shotgunAlone',
+      ]);
+      const shouldCastShadow = !isViewModel && !skipShadowKeys.has(key);
       rootScene.traverse((obj) => {
         if (obj.isMesh) {
-          obj.castShadow = !isViewModel;
+          obj.castShadow = shouldCastShadow;
           obj.receiveShadow = true;
           if (isViewModel) {
             obj.frustumCulled = false;
@@ -1029,6 +1035,43 @@ class ModelRegistry {
       actions: {},
       isCustomModel: false,
     };
+  }
+
+  /**
+   * Fuerza la subida anticipada de todas las texturas en caché a la GPU
+   * para evitar tirones de pantalla cuando un modelo entra al campo visual por primera vez.
+   */
+  warmUpTextures(renderer) {
+    if (!renderer || typeof renderer.initTexture !== 'function') return;
+    const seen = new Set();
+    const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap'];
+    const collectFromRoot = (root) => {
+      if (!root?.traverse) return;
+      root.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m) continue;
+          for (const tk of texKeys) {
+            const tex = m[tk];
+            if (tex && tex.isTexture && !seen.has(tex)) {
+              seen.add(tex);
+              try {
+                renderer.initTexture(tex);
+              } catch {}
+            }
+          }
+        }
+      });
+    };
+
+    for (const entry of this.cache.values()) {
+      collectFromRoot(entry?.scene);
+    }
+    for (const list of [this.oakTrees, this.grassPatches, this.lowPolyTrees, this.lowPolyRocks, this.woodenBoxes, this.trashProps]) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) collectFromRoot(item);
+    }
   }
 }
 

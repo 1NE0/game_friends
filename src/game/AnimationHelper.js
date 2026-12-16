@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-const ONE_SHOT_STATES = new Set(['throw', 'death', 'hit', 'skill', 'bark', 'attack']);
+const ONE_SHOT_STATES = new Set(['throw', 'death', 'hit', 'skill', 'bark', 'attack', 'scream']);
 
 export function updateCharacterAnimation(instance, {
   state = 'idle', // 'idle' | 'walk' | 'run' | 'crouch' | 'crouchWalk' | 'attack' | 'sleeping' | 'carried' | 'throw' | 'carryIdle' | 'carryRun' | 'death'
@@ -400,6 +400,8 @@ function findBestClip(actions, state) {
     carryRun: ['carry', 'carryrun', 'run_carry'],
     carryRunBack: ['carryrun', 'run_carry', 'carry'],
     carryIdle: ['carryrun', 'run_carry', 'carry'],
+    scream: ['scream', 'hit', 'attack'],
+    eat: ['eat', 'biting', 'attack'],
     death: ['death', 'die'],
   };
 
