@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
-import { setCustomTerrainHeightFn, WORLD_BOUNDS } from './WorldBuilder.js';
+import {
+  setCustomTerrainHeightFn,
+  WORLD_BOUNDS,
+  createCraftPickup,
+  createMedkitPickup,
+  createGunBoxPickup,
+  placePropPacks,
+} from './WorldBuilder.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -25,6 +32,9 @@ export class MazeWorldBuilder {
     this.medicineSpots = [];
     this.rockPickups = [];
     this.shellPickups = [];
+    this.craftPickups = [];
+    this.medkitPickups = [];
+    this.gunBoxPickups = [];
     this.torches = [];
     this.cullables = [];
     this.mazeLights = [];
@@ -373,7 +383,28 @@ export class MazeWorldBuilder {
         collected: false,
         mesh: shInst.group,
       });
+      const kind = idx % 2 === 0 ? 'cloth' : 'alcohol';
+      const cx = toWorldX(r.cx) + 2.0;
+      const cz = toWorldZ(r.cz) - 2.0;
+      this.craftPickups.push(createCraftPickup(this.scene, `maze-craft-${idx}`, kind, cx, 0, cz));
     });
+
+    // Botiquines, Cajas de VSK, cajas de madera y escombros en las salas
+    this.gunBoxPickups.push(
+      createGunBoxPickup(this.scene, 'maze-gunbox-0', centerX - 2.4, 0, centerZ - 2.2, 60),
+      createGunBoxPickup(this.scene, 'maze-gunbox-1', toWorldX(rooms[4].cx), 0, toWorldZ(rooms[4].cz) + 2.2, 60)
+    );
+    [rooms[0], rooms[1], rooms[3]].forEach((r, idx) => {
+      this.medkitPickups.push(
+        createMedkitPickup(this.scene, `maze-medkit-${idx}`, toWorldX(r.cx) + 2.6, 0, toWorldZ(r.cz) + 2.6)
+      );
+    });
+    const mazeBoxes = rooms.map((r, i) => [toWorldX(r.cx) - 3.6, 0, toWorldZ(r.cz) - 3.4, i * 0.7, 1.0, true]);
+    const mazeTrash = rooms.flatMap((r, i) => [
+      [toWorldX(r.cx) + 3.4, 0, toWorldZ(r.cz) - 3.2, i * 1.1, 1.0],
+      [toWorldX(r.cx) - 3.0, 0, toWorldZ(r.cz) + 3.4, i * 1.7 + 0.5, 1.0],
+    ]);
+    placePropPacks(this.scene, this.colliders, mazeBoxes, mazeTrash);
 
     // Piedras por pasillos y salas
     const rockGeo = new THREE.DodecahedronGeometry(0.18, 0);
@@ -472,6 +503,9 @@ export class MazeWorldBuilder {
       lighterPickup: this.lighterPickup,
       witchTotem: this.witchTotem,
       shellPickups: this.shellPickups,
+      craftPickups: this.craftPickups,
+      medkitPickups: this.medkitPickups,
+      gunBoxPickups: this.gunBoxPickups,
       exitZone: this.exitZone,
       exitBeacon: this.exitBeacon,
       torches: this.torches,

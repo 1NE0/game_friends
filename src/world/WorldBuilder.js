@@ -9,6 +9,126 @@ export const WORLD_BOUNDS = {
   maxZ: 302,
 };
 
+/**
+ * Crea un objeto recolectable en el suelo para construir vendas ('cloth' o 'alcohol').
+ */
+export function createCraftPickup(scene, id, kind, x, y, z) {
+  const group = new THREE.Group();
+  const isCloth = kind === 'cloth';
+
+  if (isCloth) {
+    const roll = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.12, 0.12, 0.28, 10),
+      new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.75 })
+    );
+    roll.rotation.z = Math.PI / 2;
+    roll.position.y = 0.14;
+    const band = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.128, 0.128, 0.08, 10),
+      new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.5 })
+    );
+    band.rotation.z = Math.PI / 2;
+    band.position.y = 0.14;
+    group.add(roll, band);
+  } else {
+    const bottle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.095, 0.26, 10),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.25, metalness: 0.1 })
+    );
+    bottle.position.y = 0.14;
+    const cap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.045, 0.06, 8),
+      new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.5 })
+    );
+    cap.position.y = 0.29;
+    group.add(bottle, cap);
+  }
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.24, 0.31, 14),
+    new THREE.MeshBasicMaterial({
+      color: isCloth ? 0x4ade80 : 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.78,
+    })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.02;
+  group.add(ring);
+
+  group.position.set(x, y, z);
+  scene.add(group);
+  return { id, kind, x, z, collected: false, mesh: group };
+}
+
+/**
+ * Crea un botiquín 3D en el suelo que otorga +1 Venda al recogerlo.
+ */
+export function createMedkitPickup(scene, id, x, y, z) {
+  const inst = modelRegistry.hasCustomModel('medkit')
+    ? modelRegistry.spawn('medkit')
+    : {
+        group: new THREE.Mesh(
+          new THREE.BoxGeometry(0.42, 0.22, 0.32),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 })
+        ),
+      };
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.32, 0.42, 16),
+    new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.02;
+  inst.group.add(ring);
+  inst.group.position.set(x, y, z);
+  inst.group.rotation.y = (x * 0.7 + z * 0.3) % (Math.PI * 2);
+  scene.add(inst.group);
+  return { id, x, z, collected: false, mesh: inst.group };
+}
+
+/**
+ * Crea una caja militar de armamento que otorga el Rifle VSK y balas.
+ */
+export function createGunBoxPickup(scene, id, x, y, z, ammo = 60) {
+  const inst = modelRegistry.hasCustomModel('gunBox')
+    ? modelRegistry.spawn('gunBox')
+    : {
+        group: new THREE.Mesh(
+          new THREE.BoxGeometry(0.85, 0.36, 0.48),
+          new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.6 })
+        ),
+      };
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.55, 0.68, 18),
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.02;
+  inst.group.add(ring);
+  inst.group.position.set(x, y, z);
+  inst.group.rotation.y = (x * 0.4 - z * 0.5) % (Math.PI * 2);
+  scene.add(inst.group);
+  return { id, x, z, ammo, collected: false, mesh: inst.group };
+}
+
+/**
+ * Coloca cajas de madera (con colisión) y objetos de basura/escombros instanciados.
+ */
+export function placePropPacks(scene, colliders, boxCoords = [], trashCoords = []) {
+  if (modelRegistry.woodenBoxes?.length > 0 && boxCoords.length > 0) {
+    const placements = boxCoords.map(([x, y, z, rotY = 0, scale = 1, addCol = true]) => {
+      if (addCol && colliders) colliders.push({ x, z, radius: 0.52 * scale });
+      return { x, y, z, rotY, scale };
+    });
+    modelRegistry.buildInstancedProps(scene, modelRegistry.woodenBoxes, placements, { castShadow: false });
+  }
+  if (modelRegistry.trashProps?.length > 0 && trashCoords.length > 0) {
+    const placements = trashCoords.map(([x, y, z, rotY = 0, scale = 1]) => ({ x, y, z, rotY, scale }));
+    modelRegistry.buildInstancedProps(scene, modelRegistry.trashProps, placements, { castShadow: false });
+  }
+}
+
 export const FOREST_TRAILS = [
   // Camino principal sinuoso (carretera Z=280 -> aldea Z=34)
   [[0, 280], [0, 260], [34, 232], [-28, 198], [42, 162], [-36, 126], [28, 92], [-26, 60], [0, 34]],
@@ -224,6 +344,9 @@ export class WorldBuilder {
     this.rockPickups = [];
     this.shotgunPickup = null;
     this.shellPickups = [];
+    this.craftPickups = [];
+    this.medkitPickups = [];
+    this.gunBoxPickups = [];
     this.exitZone = new THREE.Vector3(0, 0, 284);
     this.exitBeacon = null;
     this.signPosition = new THREE.Vector3(0, 0, 68);
@@ -269,6 +392,9 @@ export class WorldBuilder {
       rockPickups: this.rockPickups,
       shotgunPickup: this.shotgunPickup,
       shellPickups: this.shellPickups,
+      craftPickups: this.craftPickups,
+      medkitPickups: this.medkitPickups,
+      gunBoxPickups: this.gunBoxPickups,
       exitZone: this.exitZone,
       exitBeacon: this.exitBeacon,
       torches: this.torches,
@@ -863,6 +989,65 @@ export class WorldBuilder {
         mesh: shInst.group,
       });
     });
+
+    // Materiales por el bosque y la aldea para construir vendas (Tela + Alcohol)
+    const craftCoords = [
+      ['cloth', getForestTrailX(248) + 2.2, 248],
+      ['alcohol', getForestTrailX(212) - 2.4, 212],
+      ['cloth', getForestTrailX(142) + 2.5, 142],
+      ['alcohol', getForestTrailX(78) - 2.3, 78],
+      ['cloth', -18, 12],
+      ['alcohol', 20, -14],
+      ['cloth', -48, -32],
+      ['alcohol', 42, -52],
+    ];
+    craftCoords.forEach(([kind, cx, cz], idx) => {
+      const cp = createCraftPickup(this.scene, `craft-${idx}`, kind, cx, getTerrainHeight(cx, cz), cz);
+      this.cullables.push({ obj: cp.mesh, x: cx, z: cz, maxDistSq: 75 * 75 });
+      this.craftPickups.push(cp);
+    });
+
+    // Botiquines 3D (vendas directas) por camino y aldea
+    const medkitCoords = [
+      [getForestTrailX(190) - 2.0, 190],
+      [14, 18],
+      [-22, -16],
+      [26, -68],
+      [-25, -106],
+    ];
+    medkitCoords.forEach(([mx, mz], idx) => {
+      const mk = createMedkitPickup(this.scene, `medkit-${idx}`, mx, getTerrainHeight(mx, mz), mz);
+      this.cullables.push({ obj: mk.mesh, x: mx, z: mz, maxDistSq: 75 * 75 });
+      this.medkitPickups.push(mk);
+    });
+
+    // Cajas de armamento (Rifle VSK automático + munición)
+    const gunBoxCoords = [
+      [-4.2, 24],
+      [34, -42],
+      [-28.5, -98],
+    ];
+    gunBoxCoords.forEach(([gx, gz], idx) => {
+      const gb = createGunBoxPickup(this.scene, `gunbox-${idx}`, gx, getTerrainHeight(gx, gz), gz, 60);
+      this.cullables.push({ obj: gb.mesh, x: gx, z: gz, maxDistSq: 75 * 75 });
+      this.gunBoxPickups.push(gb);
+    });
+
+    // Cajas de madera (cobertura) y basura/escombros alrededor de la aldea
+    const boxPlacements = [
+      [-12, 16, 0.3], [14, 12, 1.1], [-6, -18, 0.7], [8, -14, -0.4],
+      [-20, -48, 0.2], [22, -46, 1.4], [-22, -104, 0.8], [16, -92, 0.5],
+      [-34, -28, 1.0], [32, 4, 0.2],
+    ].map(([bx, bz, rot]) => [bx, getTerrainHeight(bx, bz), bz, rot, 1.0, true]);
+
+    const trashPlacements = [
+      [getForestTrailX(255) + 1.8, 255, 0.4], [getForestTrailX(165) - 2.1, 165, 1.7],
+      [-3.5, 29, 0.9], [4.1, 22, 2.1], [-9.2, 11, 0.3], [11.5, 9, 1.4],
+      [-5.4, -7, 2.5], [6.2, -11, 0.8], [-15.2, -24, 1.1], [17.4, -31, 0.6],
+      [-3.8, -46, 2.9], [12.1, -55, 1.8], [-24.5, -88, 0.2], [8.5, -82, 2.2],
+    ].map(([tx, tz, rot]) => [tx, getTerrainHeight(tx, tz), tz, rot, 1.0]);
+
+    placePropPacks(this.scene, this.colliders, boxPlacements, trashPlacements);
   }
 
   buildDenseJungle() {

@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
-import { setCustomTerrainHeightFn } from './WorldBuilder.js';
+import {
+  setCustomTerrainHeightFn,
+  getTerrainHeight,
+  createCraftPickup,
+  createMedkitPickup,
+  createGunBoxPickup,
+  placePropPacks,
+} from './WorldBuilder.js';
 import { findPath } from '../game/Pathfinding.js';
 
 function mulberry32(seed) {
@@ -28,6 +35,9 @@ export class SlumWorldBuilder {
     this.medicineSpots = [];
     this.rockPickups = [];
     this.shellPickups = [];
+    this.craftPickups = [];
+    this.medkitPickups = [];
+    this.gunBoxPickups = [];
     this.torches = [];
     this.cullables = [];
     this.exitZone = new THREE.Vector3(0, 0, 52);
@@ -470,6 +480,35 @@ export class SlumWorldBuilder {
       this.shellPickups.push({ id: `slum-shells-${idx}`, x: sx, z: sz, amount: 4, isHordeDrop: false, collected: false, mesh: shInst.group });
     });
 
+    for (let i = 0; i < 6; i++) {
+      const [cx, cz] = this.findClearSpot((this.rng() - 0.5) * spanX * 0.72, (this.rng() - 0.5) * spanZ * 0.72, 12);
+      const kind = i % 2 === 0 ? 'cloth' : 'alcohol';
+      this.craftPickups.push(createCraftPickup(this.scene, `slum-craft-${i}`, kind, cx, 0.04, cz));
+    }
+
+    // Botiquines 3D, cajas militares con Rifle VSK, cajas de madera y escombros en callejones
+    for (let i = 0; i < 3; i++) {
+      const [mx, mz] = this.findClearSpot((this.rng() - 0.5) * spanX * 0.65, (this.rng() - 0.5) * spanZ * 0.65, 14);
+      this.medkitPickups.push(createMedkitPickup(this.scene, `slum-medkit-${i}`, mx, getTerrainHeight(mx, mz), mz));
+    }
+    const [gbX1, gbZ1] = this.findClearSpot(centerX + 3.2, centerZ - 2.0, 14);
+    const [gbX2, gbZ2] = this.findClearSpot(startX - 2.2, startZ - 3.0, 12);
+    this.gunBoxPickups.push(
+      createGunBoxPickup(this.scene, 'slum-gunbox-0', gbX1, getTerrainHeight(gbX1, gbZ1), gbZ1, 60),
+      createGunBoxPickup(this.scene, 'slum-gunbox-1', gbX2, getTerrainHeight(gbX2, gbZ2), gbZ2, 60)
+    );
+    const slumBoxes = [];
+    for (let i = 0; i < 6; i++) {
+      const [bx, bz] = this.findClearSpot((this.rng() - 0.5) * spanX * 0.7, (this.rng() - 0.5) * spanZ * 0.7, 12);
+      slumBoxes.push([bx, getTerrainHeight(bx, bz), bz, this.rng() * Math.PI * 2, 1.0, true]);
+    }
+    const slumTrash = [];
+    for (let i = 0; i < 16; i++) {
+      const [tx, tz] = this.findClearSpot((this.rng() - 0.5) * spanX * 0.75, (this.rng() - 0.5) * spanZ * 0.75, 10);
+      slumTrash.push([tx, getTerrainHeight(tx, tz), tz, this.rng() * Math.PI * 2, 1.0]);
+    }
+    placePropPacks(this.scene, this.colliders, slumBoxes, slumTrash);
+
     const rockGeo = new THREE.DodecahedronGeometry(0.18, 0);
     const rockMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.9 });
     for (let i = 0; i < 18; i++) {
@@ -539,6 +578,9 @@ export class SlumWorldBuilder {
       lighterPickup: this.lighterPickup,
       witchTotem: this.witchTotem,
       shellPickups: this.shellPickups,
+      craftPickups: this.craftPickups,
+      medkitPickups: this.medkitPickups,
+      gunBoxPickups: this.gunBoxPickups,
       exitZone: this.exitZone,
       exitBeacon: this.exitBeacon,
       torches: this.torches,

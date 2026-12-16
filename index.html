@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Villagorgona 3D — Rescate en la Selva</title>
-  <link rel="stylesheet" href="/src/style.css?v=20261214" />
+  <title>5HUNTER — Cazadores de Monstruos 3D</title>
+  <link rel="stylesheet" href="/src/style.css?v=20261215b" />
   <script type="importmap">
     {
       "imports": {
@@ -33,13 +33,36 @@
         <div id="zone-coords">Distancia a salida: 0m</div>
       </div>
 
-      <div id="minimap-wrap" class="panel">
-        <canvas id="minimap" width="170" height="170"></canvas>
-        <div class="minimap-legend">
-          <span class="dot player"></span>Tú
-          <span class="dot med"></span>Med
-          <span class="dot friend"></span>Amigo
-          <span class="dot enemy"></span>Tribu
+      <div class="top-right-spacer" aria-hidden="true"></div>
+    </div>
+
+    <!-- Celular táctico con GPS (se muestra al mantener clic derecho) -->
+    <div id="phone-device" aria-hidden="true">
+      <div class="phone-btn-vol"></div>
+      <div class="phone-btn-vol two"></div>
+      <div class="phone-btn-power"></div>
+      <div class="phone-chassis">
+        <div class="phone-screen">
+          <div class="phone-statusbar">
+            <span id="phone-time">23:42</span>
+            <div class="phone-notch">
+              <span class="phone-speaker"></span>
+              <span class="phone-cam"></span>
+            </div>
+            <span class="phone-signal">GPS 68%</span>
+          </div>
+          <div class="phone-app-header">
+            <div class="phone-app-title">MAPA TÁCTICO</div>
+            <div id="phone-zone" class="phone-app-zone">Carretera Principal</div>
+          </div>
+          <canvas id="minimap" width="210" height="230"></canvas>
+          <div class="minimap-legend">
+            <span class="dot player"></span>Tú
+            <span class="dot med"></span>Med
+            <span class="dot friend"></span>Amigo
+            <span class="dot enemy"></span>Tribu
+          </div>
+          <div class="phone-home-bar"></div>
         </div>
       </div>
     </div>
@@ -120,6 +143,7 @@
         <span><b>L</b> Linterna</span>
         <span><b>T</b> Hablar / Ladrar</span>
         <span><b>V</b> Cámara</span>
+        <span><b>Clic Der.</b> Celular GPS</span>
         <span><b>P / Esc</b> Pausa</span>
       </div>
     </div>
@@ -128,80 +152,297 @@
   <!-- Mira central -->
   <div id="crosshair" class="hidden"></div>
 
-  <!-- Pantalla de Inicio -->
-  <div id="start-screen" class="overlay">
-    <div class="modal-card">
-      <div class="badge">SIGILO • EXPLORACIÓN • RESCATE</div>
-      <h1>VILLAGORGONA</h1>
-      <p class="subtitle">
-        Eres <b>Sebas</b>. Acaban de llegar en carro a la carretera junto a <b>Brayan</b>, <b>Wiliam</b> y <b>Albeiro</b>. Su amigo <b>Juancho</b> fue raptado por su mujer y llevado a lo profundo de la aldea indígena <b>Villagorgona</b>.
-      </p>
-      <div class="mission-brief">
-        <div class="brief-item">🚗 <b>Inicio:</b> Dejan el carro parqueado en la carretera y entras en primera persona por el camino del bosque.</div>
-        <div class="brief-item">🪧 <b>Sigilo:</b> Cruza el letrero <i>VILLAGORGONA</i> agachado (<b>C</b>) y escóndete en los arbustos para que los indígenas no te ataquen.</div>
-        <div class="brief-item">💊 <b>Medicamentos:</b> Entra a las chozas y consigue los <b>4 medicamentos</b> ocultos para poder despertar a <b>Juancho</b>.</div>
-        <div class="brief-item">⚠️ <b>La Mujer:</b> Ella lo mantiene vigilado en el ranchón principal. Despiértalo y escóltalo de vuelta a la carretera.</div>
+  <!-- Pantalla de Inicio 5HUNTER (Estilo Pink NOISE / VHS) -->
+  <div id="start-screen" class="overlay vhs-overlay">
+    <div class="vhs-scanlines" aria-hidden="true"></div>
+    <div class="vhs-vignette" aria-hidden="true"></div>
+
+    <!-- Barra superior sutil de señal y precarga -->
+    <div class="vhs-topbar">
+      <div class="vhs-signal-pill">
+        <span class="pulse-dot"></span>
+        <span id="vhs-signal-label">REC ● SEÑAL DE CAZADORES</span>
       </div>
-      <div id="map-selector" class="map-selector">
-        <div class="mp-label" style="margin-bottom:6px;">SELECCIONA EL MAPA / NIVEL:</div>
-        <div class="map-grid">
-          <div class="map-card active" data-map="rescue">
-            <div class="map-title">🌲 Nivel 1: Rescate a Juancho</div>
-            <div class="map-desc">Bosque nocturno, aldea indígena y rescate en el ranchón.</div>
-          </div>
-          <div class="map-card" data-map="maze">
-            <div class="map-title">🧱 Nivel 2: El Laberinto Nocturno</div>
-            <div class="map-desc">Laberinto gigante autogenerado con pasillos, mini-salas y la Bruja.</div>
-          </div>
-          <div class="map-card" data-map="slum">
-            <div class="map-title">🏚️ Nivel 3: Barrio Maldito</div>
-            <div class="map-desc">Aldea de callejones y chozas con la Bruja, huesos malditos y su Tótem.</div>
-          </div>
+      <div id="loading-wrap" class="vhs-loading-wrap">
+        <div class="loading-bar-bg">
+          <div id="loading-bar-fill" class="loading-bar-fill"></div>
         </div>
+        <div id="loading-status" class="loading-note">Cargando cintas y modelos... 0%</div>
       </div>
+    </div>
 
-      <button id="btn-start" class="primary-btn" disabled>CARGANDO...</button>
-      <button id="btn-mp-open" class="secondary-btn hidden">MULTIJUGADOR (SALA)</button>
-      <button id="btn-quality-menu" class="secondary-btn" style="margin-top:8px;">GRÁFICOS: AUTO</button>
-
-      <div id="mp-lobby-box" class="mp-lobby hidden">
-        <div id="mp-join-create">
-          <div class="mp-row">
-            <input id="mp-name-input" class="mp-input" type="text" maxlength="16" placeholder="Tu nombre (ej. Sebas)" value="Jugador" />
-            <button id="btn-mp-create" class="primary-btn mp-sm-btn">CREAR SALA</button>
-          </div>
-          <div class="mp-row" style="margin-top:8px;">
-            <input id="mp-code-input" class="mp-input" type="text" maxlength="6" placeholder="Código de sala (ej. VG48K)" style="text-transform:uppercase;" />
-            <button id="btn-mp-join" class="secondary-btn mp-sm-btn" style="margin-top:0;">UNIRSE</button>
-          </div>
-          <button id="btn-mp-back" class="secondary-btn" style="margin-top:10px;width:100%;">VOLVER</button>
+    <!-- VISTA 0: Menú Principal (Título Neón Glitch + Pila de Cintas VHS) -->
+    <div id="menu-home-view" class="vhs-home-view">
+      <div class="vhs-right-column">
+        <div class="vhs-logo-block">
+          <div class="vhs-logo-script">Edición Nocturna</div>
+          <h1 class="vhs-logo-main" data-text="5HUNTER">5HUNTER</h1>
         </div>
 
-        <div id="mp-room-view" class="hidden">
-          <div class="mp-room-header">
-            <div>
+        <div class="vhs-stack-wrap">
+          <div class="vhs-pg-sticker" title="5HUNTER Co-op">5H</div>
+          <nav class="vhs-stack" aria-label="Menú principal">
+            <button id="btn-menu-solo" class="vhs-tape tape-1" data-action="solo" disabled>
+              <span class="vhs-tape-spine"></span>
+              <span class="vhs-tape-label">JUGAR SOLO</span>
+            </button>
+            <button id="btn-menu-group" class="vhs-tape tape-2" data-action="group" disabled>
+              <span class="vhs-tape-spine"></span>
+              <span class="vhs-tape-label label-grid">JUGAR EN GRUPO</span>
+            </button>
+            <button id="btn-menu-options" class="vhs-tape tape-3" data-action="options">
+              <span class="vhs-tape-spine"></span>
+              <span class="vhs-tape-label label-stripe">OPCIONES</span>
+            </button>
+            <button id="btn-menu-guide" class="vhs-tape tape-4" data-action="guide">
+              <span class="vhs-tape-spine"></span>
+              <span class="vhs-tape-label">GUÍA DE CAZA</span>
+            </button>
+          </nav>
+        </div>
+      </div>
+    </div>
+
+    <!-- VISTA 1: Jugar Solo (Selección de Contrato) -->
+    <div id="menu-solo-view" class="vhs-subscreen hidden">
+      <div class="vhs-panel-shell solo-shell">
+        <div class="vhs-panel-head">
+          <div>
+            <div class="vhs-kicker">DESPLIEGUE INDIVIDUAL · 1 JUGADOR + 3 BOTS IA</div>
+            <h2 class="vhs-panel-title">SELECCIONA CONTRATO DE CAZA</h2>
+          </div>
+          <button id="btn-solo-back" class="vhs-back-btn">← VOLVER AL MENÚ</button>
+        </div>
+
+        <div id="map-selector" class="map-selector">
+          <div class="map-grid hunter-map-grid solo-map-grid">
+            <div class="map-card active" data-map="rescue">
+              <div class="map-top">
+                <span class="map-code">CONTRATO 01</span>
+                <span class="threat-pill high">AMENAZA ALTA</span>
+              </div>
+              <div class="map-title">🌲 Villagorgona &amp; El Acechador</div>
+              <div class="map-desc">Bosque con bestia cuadrúpeda acechadora, aldea hostil, 4 medicinas y rescate de Juancho.</div>
+            </div>
+            <div class="map-card" data-map="maze">
+              <div class="map-top">
+                <span class="map-code">CONTRATO 02</span>
+                <span class="threat-pill extreme">EXTREMA</span>
+              </div>
+              <div class="map-title">🧱 Laberinto de la Bruja</div>
+              <div class="map-desc">Complejo nocturno autogenerado con pasillos cerrados, huesos malditos y la Bruja.</div>
+            </div>
+            <div class="map-card" data-map="slum">
+              <div class="map-top">
+                <span class="map-code">CONTRATO 03</span>
+                <span class="threat-pill critical">CRÍTICA</span>
+              </div>
+              <div class="map-title">🏚️ Barrio Maldito</div>
+              <div class="map-desc">Callejones oscuros infestados; quema los 4 huesos, vence a la Bruja y extrae su Tótem.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="solo-footer-bar">
+          <div class="solo-squad-note">Escuadrón IA: <b>Brayan</b>, <b>Wiliam</b> y <b>Albeiro</b> te acompañarán en la cacería.</div>
+          <button id="btn-start" class="primary-btn hunter-deploy-btn solo-start-btn" disabled>INICIAR CAZA (SOLO)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- VISTA 2: Jugar en Grupo (Hub + Room con Rostros 3D y Barras de Voz) -->
+    <div id="menu-mp-view" class="vhs-subscreen hidden">
+      <div class="vhs-panel-shell mp-shell">
+        <div class="vhs-panel-head">
+          <div>
+            <div class="vhs-kicker">COOPERATIVO ONLINE · HASTA 4 JUGADORES</div>
+            <h2 class="vhs-panel-title">JUGAR EN GRUPO</h2>
+          </div>
+          <div class="vhs-head-actions">
+            <span id="mp-net-pill" class="net-pill">MODO LISTO</span>
+            <button id="btn-mp-back" class="vhs-back-btn">← VOLVER AL MENÚ</button>
+          </div>
+        </div>
+
+        <!-- Hub: Crear sala, Unirse por código, Listar salas -->
+        <div id="mp-join-create" class="mp-hub-grid">
+          <div class="mp-hub-left">
+            <div class="mp-card-box">
+              <label class="mp-field-label" for="mp-name-input">TU NOMBRE DE CAZADOR</label>
+              <input id="mp-name-input" class="mp-input mp-name-full" type="text" maxlength="16" placeholder="Tu nombre (ej. Sebas)" value="Cazador" />
+            </div>
+
+            <div class="mp-card-box">
+              <div class="mp-split-title">CREAR NUEVA SALA</div>
+              <div class="mp-split-sub">Elige el contrato inicial y visibilidad para tu escuadrón.</div>
+              <div class="mp-create-controls">
+                <select id="mp-create-map" class="mp-select">
+                  <option value="rescue">🌲 Contrato 01 · Villagorgona</option>
+                  <option value="maze">🧱 Contrato 02 · Laberinto Bruja</option>
+                  <option value="slum">🏚️ Contrato 03 · Barrio Maldito</option>
+                </select>
+                <label class="mp-toggle-check">
+                  <input id="mp-public-toggle" type="checkbox" checked />
+                  <span>Sala pública (visible en lista)</span>
+                </label>
+              </div>
+              <button id="btn-mp-create" class="primary-btn hunter-deploy-btn" style="margin-top:10px;">+ CREAR SALA</button>
+            </div>
+
+            <div class="mp-card-box">
+              <div class="mp-split-title">UNIRSE POR CÓDIGO</div>
+              <div class="mp-row" style="margin-top:6px;">
+                <input id="mp-code-input" class="mp-input mp-code-in" type="text" maxlength="6" placeholder="CÓDIGO (EJ: 5H84K)" />
+                <button id="btn-mp-join" class="online-cta-btn mp-sm-btn" style="margin-top:0;">UNIRSE</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mp-hub-right mp-card-box">
+            <div class="mp-list-header">
+              <div>
+                <div class="mp-split-title">SALAS ACTIVAS DISPONIBLES</div>
+                <div class="mp-split-sub" style="margin-bottom:0;">Únete con un clic a cualquier sala pública en espera.</div>
+              </div>
+              <button id="btn-mp-refresh" class="chip-btn">↻ LISTAR SALAS</button>
+            </div>
+            <div id="mp-rooms-list" class="mp-rooms-list">
+              <div class="mp-rooms-empty">Pulsa "Listar salas" para buscar partidas activas...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dentro de la Sala (Room): Izquierda nombres | Derecha caras 3D + barras de sonido debajo -->
+        <div id="mp-room-view" class="mp-room-layout hidden">
+          <div class="mp-room-topbar">
+            <div class="mp-room-code-group">
               <span class="mp-label">CÓDIGO DE SALA:</span>
               <span id="mp-room-code" class="mp-code-badge">-----</span>
+              <button id="btn-mp-copy" class="secondary-btn mp-xs-btn">COPIAR</button>
             </div>
-            <button id="btn-mp-copy" class="secondary-btn mp-xs-btn">COPIAR</button>
+            <div class="mp-room-controls">
+              <select id="mp-room-map-select" class="mp-select" aria-label="Contrato de la sala">
+                <option value="rescue">🌲 Villagorgona</option>
+                <option value="maze">🧱 Laberinto Bruja</option>
+                <option value="slum">🏚️ Barrio Maldito</option>
+              </select>
+              <button id="btn-room-mic" class="chip-btn mic-toggle-btn">🎙️ ACTIVAR MIC</button>
+            </div>
           </div>
-          <div class="mp-sub">Elige tu personaje. Los espacios vacíos se rellenan con bots de IA.</div>
-          <div id="mp-char-grid" class="mp-char-grid"></div>
-          <div id="mp-wait-note" class="mp-wait-note hidden">Esperando a que el anfitrión inicie la partida...</div>
-          <div class="mp-row" style="margin-top:12px;">
-            <button id="btn-mp-start" class="primary-btn" style="flex:1;">INICIAR EN GRUPO</button>
-            <button id="btn-mp-leave" class="secondary-btn" style="margin-top:0;">SALIR</button>
+
+          <div class="mp-room-columns">
+            <!-- Columna izquierda: Listado de jugadores que entran -->
+            <div class="mp-room-players-col">
+              <div class="mp-col-heading">JUGADORES EN LA SALA</div>
+              <div id="mp-player-list" class="mp-player-list"></div>
+              <div class="mp-room-hint">
+                Habla por micrófono para probar tu audio: las barras debajo de tu personaje se llenarán en tiempo real según tu volumen.
+              </div>
+            </div>
+
+            <!-- Columna derecha: Selección de personaje (Cara 3D estática + Barras de sonido VU debajo) -->
+            <div class="mp-room-chars-col">
+              <div class="mp-col-heading">PERSONAJES · SELECCIONA TU CAZADOR</div>
+              <div id="mp-char-grid" class="mp-char-grid-v2"></div>
+            </div>
+          </div>
+
+          <div class="mp-room-footer">
+            <div id="mp-wait-note" class="mp-wait-note hidden">Esperando a que el líder inicie la cacería...</div>
+            <div class="mp-room-footer-btns">
+              <button id="btn-mp-start" class="primary-btn hunter-deploy-btn">INICIAR CAZA EN GRUPO</button>
+              <button id="btn-mp-leave" class="secondary-btn mp-leave-btn">SALIR DE SALA</button>
+            </div>
           </div>
         </div>
 
         <div id="mp-error" class="mp-error hidden"></div>
       </div>
+    </div>
 
-      <div id="loading-wrap" class="loading-wrap">
-        <div class="loading-bar-bg">
-          <div id="loading-bar-fill" class="loading-bar-fill"></div>
+    <!-- VISTA 3: Opciones -->
+    <div id="menu-options-view" class="vhs-subscreen hidden">
+      <div class="vhs-panel-shell options-shell">
+        <div class="vhs-panel-head">
+          <div>
+            <div class="vhs-kicker">CONFIGURACIÓN DE AUDIO, CÁMARA Y RENDIMIENTO</div>
+            <h2 class="vhs-panel-title">OPCIONES</h2>
+          </div>
+          <button id="btn-options-back" class="vhs-back-btn">← VOLVER AL MENÚ</button>
         </div>
-        <div id="loading-status" class="loading-note">Iniciando carga de recursos... 0%</div>
+
+        <div class="options-grid">
+          <div class="opt-row-card">
+            <div class="opt-row-head">
+              <span>🔊 Volumen General</span>
+              <b id="opt-master-val">85%</b>
+            </div>
+            <input id="opt-master-vol" class="vhs-slider" type="range" min="0" max="100" value="85" />
+          </div>
+
+          <div class="opt-row-card">
+            <div class="opt-row-head">
+              <span>🗣️ Volumen de Voces y Chat</span>
+              <b id="opt-voice-val">90%</b>
+            </div>
+            <input id="opt-voice-vol" class="vhs-slider" type="range" min="0" max="100" value="90" />
+          </div>
+
+          <div class="opt-row-card">
+            <div class="opt-row-head">
+              <span>🖱️ Sensibilidad de Cámara</span>
+              <b id="opt-sens-val">1.0x</b>
+            </div>
+            <input id="opt-sensitivity" class="vhs-slider" type="range" min="40" max="250" value="100" />
+          </div>
+
+          <div class="opt-row-card">
+            <div class="opt-row-head">
+              <span>⚡ Calidad Gráfica</span>
+              <span class="opt-sub">Ajusta sombras y resolución 3D</span>
+            </div>
+            <button id="btn-quality-menu" class="chip-btn opt-quality-btn">GRÁFICOS: AUTO</button>
+          </div>
+
+          <div class="opt-row-card opt-mic-card">
+            <div class="opt-row-head">
+              <span>🎙️ Prueba de Micrófono (Vúmetro)</span>
+              <button id="btn-opt-mic-test" class="chip-btn mic-toggle-btn">PROBAR MICRÓFONO</button>
+            </div>
+            <div id="opt-mic-vu" class="voice-vu-meter large"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- VISTA 4: Guía de Caza -->
+    <div id="menu-guide-view" class="vhs-subscreen hidden">
+      <div class="vhs-panel-shell guide-shell">
+        <div class="vhs-panel-head">
+          <div>
+            <div class="vhs-kicker">MANUAL DEL ESCUADRÓN 5HUNTER</div>
+            <h2 class="vhs-panel-title">GUÍA DE CAZA Y CONTROLES</h2>
+          </div>
+          <button id="btn-guide-back" class="vhs-back-btn">← VOLVER AL MENÚ</button>
+        </div>
+        <div class="mission-brief hunter-intel-grid" style="margin-top:12px;">
+          <div class="intel-item">
+            <span class="intel-icon">🎯</span>
+            <div><b>Sigilo &amp; Rastro</b><span>Agáchate (<b>C</b>), ocúltate en arbustos y distrae monstruos tirando piedras (<b>F</b>).</span></div>
+          </div>
+          <div class="intel-item">
+            <span class="intel-icon">🔫</span>
+            <div><b>Arsenal Táctico</b><span>Encuentra cajas con el <b>Rifle VSK</b> automático y munición de escopeta.</span></div>
+          </div>
+          <div class="intel-item">
+            <span class="intel-icon">🩹</span>
+            <div><b>Supervivencia</b><span>Recoge botiquines o fabrica vendas en tu mochila (<b>I</b>) con Tela + Alcohol.</span></div>
+          </div>
+          <div class="intel-item">
+            <span class="intel-icon">📱</span>
+            <div><b>GPS &amp; Voz Co-op</b><span>Mantén <b>Clic Der.</b> para ver el celular GPS y pulsa <b>T</b> para hablar o ladrar.</span></div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -224,6 +465,13 @@
       <p class="inv-hint">Arrastra los objetos hacia los slots <b>1 - 5</b> (clic derecho en un slot para vaciarlo)</p>
       <div class="inv-section-label">OBJETOS DISPONIBLES</div>
       <div id="backpack-grid" class="backpack-grid"></div>
+      <div id="craft-panel" class="craft-panel">
+        <div class="craft-info">
+          <span class="craft-title">🩹 CONSTRUIR VENDA (+35 salud)</span>
+          <span id="craft-status" class="craft-status">Tela: 0/1 · Alcohol: 0/1</span>
+        </div>
+        <button id="btn-craft-bandage" class="primary-btn craft-btn" disabled>CONSTRUIR VENDA</button>
+      </div>
       <div class="inv-section-label">SLOTS RÁPIDOS (1 - 5)</div>
       <div id="modal-hotbar-grid" class="modal-hotbar-grid"></div>
       <button id="btn-close-inv" class="primary-btn" style="margin-top:16px;">CERRAR [I]</button>
@@ -257,6 +505,6 @@
   </div>
 
   <div id="fade-curtain"></div>
-  <script type="module" src="/src/main.js?v=20261214"></script>
+  <script type="module" src="/src/main.js?v=20261215b"></script>
 </body>
 </html>

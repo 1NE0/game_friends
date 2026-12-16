@@ -13,6 +13,7 @@ import { HUDManager } from './game/HUDManager.js';
 import { CarIntroScene } from './game/CarIntroScene.js';
 import { multiplayer, PLAYABLE_CHARACTERS } from './net/MultiplayerManager.js';
 import { RemotePlayer } from './net/RemotePlayer.js';
+import { MenuScene, captureCharacterPortraits } from './game/MenuScene.js';
 
 const container = document.getElementById('game-container');
 const startScreen = document.getElementById('start-screen');
@@ -95,6 +96,7 @@ class VillagorgonaGame {
     this.thrownRocks = [];
     this.pelletTracers = [];
     this.bloodParticles = [];
+    this.leftMouseDown = false;
     this.remotePlayers = new Map();
     this.netSyncTimer = 0;
     this.worldSyncTimer = 0;
@@ -103,16 +105,38 @@ class VillagorgonaGame {
     this.micActive = false;
     this.micRecorder = null;
     this.micStream = null;
+    this.micAnalyser = null;
+    this.micDataArray = null;
+    this.micAudioCtx = null;
+    this.localVoiceLevel = 0;
+    this.lastVoiceLevelEmit = 0;
+    this.voiceLevels = new Map();
+    this.characterPortraits = {};
     this.lastMicBarkTs = 0;
+    this.mouseSensitivity = 1.0;
+    this.menuScene = new MenuScene();
+    this.activeMenuScreen = 'home';
     this.clock = new THREE.Clock();
     this.pendingAction = null;
+    this.loadSavedOptions();
+    this.bindMenuAndOptionsUI();
     this.bindMultiplayerUI();
 
     window.addEventListener('resize', () => this.onResize());
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
+    window.addEventListener('contextmenu', (e) => {
+      if (this.state === 'PLAYING' && !this.inventoryOpen) {
+        e.preventDefault();
+      }
+    });
     window.addEventListener('mousedown', (e) => {
+      if (e.target?.closest?.('button, input, select, label, a, .modal-card, #start-screen')) return;
+      if (e.button === 2 && this.state === 'PLAYING' && !this.inventoryOpen) {
+        this.hud.setPhoneOpen(true);
+        return;
+      }
       if (e.button !== 0) return;
-      if (e.target?.closest?.('button, input, a, .modal-card, #mp-lobby-box')) return;
+      this.leftMouseDown = true;
       if ((this.state === 'PLAYING' || this.state === 'INTRO') && !this.inventoryOpen) {
         if (document.pointerLockElement !== document.body) {
           this.requestLock();
@@ -123,9 +147,19 @@ class VillagorgonaGame {
         }
       }
     });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.leftMouseDown = false;
+      if (e.button === 2) {
+        this.hud.setPhoneOpen(false);
+      }
+    });
+    window.addEventListener('blur', () => {
+      this.leftMouseDown = false;
+      this.hud.setPhoneOpen(false);
+    });
     window.addEventListener('click', (e) => {
       if (e.button !== 0) return;
-      if (e.target?.closest?.('button, input, a, .modal-card, #mp-lobby-box')) return;
+      if (e.target?.closest?.('button, input, select, label, a, .modal-card, #start-screen')) return;
       if ((this.state === 'PLAYING' || this.state === 'INTRO') && !this.inventoryOpen) {
         if (document.pointerLockElement !== document.body) {
           this.requestLock();
@@ -134,6 +168,10 @@ class VillagorgonaGame {
     });
     document.addEventListener('pointerlockchange', () => this.onPointerLockChange());
     document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.leftMouseDown = false;
+        this.hud.setPhoneOpen(false);
+      }
       if (document.hidden && this.state === 'PLAYING' && !this.inventoryOpen) {
         this.pauseGame();
       }
@@ -146,6 +184,7 @@ class VillagorgonaGame {
     btnRetry.addEventListener('click', () => this.restartGame());
     btnPlayAgain.addEventListener('click', () => this.restartGame());
     btnCloseInv?.addEventListener('click', () => this.toggleInventory(false));
+    document.getElementById('btn-craft-bandage')?.addEventListener('click', () => this.craftBandage());
     btnSkipIntro?.addEventListener('click', () => this.finishIntro());
     btnContinueIntro?.addEventListener('click', () => this.finishIntro());
     document.getElementById('btn-quality-menu')?.addEventListener('click', () => this.cycleQualitySetting());
@@ -154,13 +193,18 @@ class VillagorgonaGame {
     let lastIntroX = null;
     let lastIntroY = null;
     document.addEventListener('mousemove', (e) => {
+      if (this.state === 'MENU') {
+        const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+        const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+        this.menuScene?.setPointerNormalized(nx, ny);
+      }
       if (this.state !== 'INTRO') {
         lastIntroX = null;
         lastIntroY = null;
         return;
       }
       if (document.pointerLockElement === document.body) {
-        this.carIntro?.onMouseMove(e.movementX, e.movementY);
+        this.carIntro?.onMouseMove(e.movementX, e.movementY, this.mouseSensitivity);
         return;
       }
       let dx = e.movementX || 0;
@@ -171,7 +215,11 @@ class VillagorgonaGame {
       }
       lastIntroX = e.clientX;
       lastIntroY = e.clientY;
-      this.carIntro?.onMouseMove(THREE.MathUtils.clamp(dx, -40, 40), THREE.MathUtils.clamp(dy, -40, 40));
+      this.carIntro?.onMouseMove(
+        THREE.MathUtils.clamp(dx, -40, 40),
+        THREE.MathUtils.clamp(dy, -40, 40),
+        this.mouseSensitivity
+      );
     });
   }
 
@@ -194,6 +242,7 @@ class VillagorgonaGame {
     this.world = builder.build();
 
     this.player = new PlayerController(this.scene, this.camera, this.world);
+    this.player.mouseSensitivity = this.mouseSensitivity;
     this.player.canRotateCamera = () => this.state === 'PLAYING' && !this.inventoryOpen;
     this.player.onTransformDog = (dur) => {
       this.hud.showToast(`🧙 ¡La bruja te transformó en perro (${Math.round(dur)}s)! Solo puedes ladrar [T], los monstruos no te atacarán.`, 5.0);
@@ -213,16 +262,19 @@ class VillagorgonaGame {
     this.carIntro = new CarIntroScene(this.scene, this.camera);
 
     if (loadingBarFill) loadingBarFill.style.width = '98%';
-    loadingStatus.textContent = 'Compilando gráficos... (98%)';
+    loadingStatus.textContent = 'Generando retratos y shaders... (98%)';
+    this.characterPortraits = captureCharacterPortraits(this.renderer, modelRegistry, PLAYABLE_CHARACTERS);
     // Precompilar todos los shaders antes de iniciar para eliminar tirones al entrar a la aldea
     this.renderer.compile(this.scene, this.camera);
+    this.renderer.compile(this.menuScene.scene, this.menuScene.camera);
 
     if (loadingBarFill) loadingBarFill.style.width = '100%';
     this.state = 'MENU';
     btnStart.disabled = false;
-    btnStart.textContent = 'INICIAR MISIÓN (SOLO)';
-    document.getElementById('btn-mp-open')?.classList.remove('hidden');
-    loadingStatus.textContent = '¡Listo para jugar! (100%)';
+    btnStart.textContent = 'INICIAR CAZA (SOLO)';
+    document.getElementById('btn-menu-solo')?.removeAttribute('disabled');
+    document.getElementById('btn-menu-group')?.removeAttribute('disabled');
+    loadingStatus.textContent = '¡Equipo listo para desplegar! (100%)';
 
     this.animate();
   }
@@ -230,6 +282,7 @@ class VillagorgonaGame {
   onResize() {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
+    this.menuScene?.resize(window.innerWidth, window.innerHeight);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
   }
 
@@ -292,6 +345,7 @@ class VillagorgonaGame {
     this.inventoryOpen = next;
     inventoryModal?.classList.toggle('hidden', !next);
     if (next) {
+      this.hud.setPhoneOpen(false);
       if (document.pointerLockElement) document.exitPointerLock?.();
       this.hud.renderInventoryModal({
         player: this.player,
@@ -366,6 +420,8 @@ class VillagorgonaGame {
         this.toggleCarryFriend();
       } else if (this.player.getEquippedItem() === 'shotgun') {
         this.reloadShotgun();
+      } else if (this.player.getEquippedItem() === 'vsk') {
+        this.reloadVsk();
       }
     }
 
@@ -388,7 +444,7 @@ class VillagorgonaGame {
     const already = this.player.activeSlot === idx;
     this.player.activeSlot = idx;
     const item = this.player.getEquippedItem();
-    if (activate && (((item === 'flashlight' || item === 'shotgun') && already) || item === 'bandages')) {
+    if (activate && (((item === 'flashlight' || item === 'shotgun' || item === 'vsk') && already) || item === 'bandages')) {
       this.useActiveInventorySlot();
     }
   }
@@ -420,6 +476,116 @@ class VillagorgonaGame {
       }
     } else if (item === 'shotgun') {
       this.fireShotgun();
+    } else if (item === 'vsk') {
+      this.fireVsk();
+    }
+  }
+
+  reloadVsk() {
+    if (!this.player.hasVsk || this.player.carryingFriend || this.player.dead) return;
+    if (this.player.vskReloadTimer > 0) return;
+    if (this.player.vskMag >= this.player.vskMagSize) {
+      this.hud.showToast('El Rifle VSK ya tiene el cargador lleno (30/30).', 2.0);
+      return;
+    }
+    if (this.player.vskReserve <= 0) {
+      this.hud.showToast('No te quedan balas VSK de reserva.', 2.2);
+      return;
+    }
+    if (this.player.triggerVskReload()) {
+      soundSystem.playVskReload();
+      this.hud.showToast('Recargando Rifle VSK...', 1.6);
+    }
+  }
+
+  applyEnemyGunHit(enemy, hitY, baseDmg, shooterPos, headMult = 2.0) {
+    let mult = 1.0;
+    let pts = 75;
+    let headshot = false;
+    const headY = enemy.isQuadruped ? 0.78 : 1.48;
+    const legY = enemy.isQuadruped ? 0.25 : 0.78;
+    if (hitY >= headY) {
+      mult = headMult;
+      pts = 150;
+      headshot = true;
+    } else if (hitY < legY) {
+      mult = 0.65;
+      pts = 40;
+    }
+    const dmg = Math.round(baseDmg * mult);
+    const died = enemy.takeDamage(dmg, shooterPos);
+    if (multiplayer.isActive && !multiplayer.isHost) {
+      multiplayer.sendRelay('enemy_hit', { id: enemy.id, dmg, fx: shooterPos.x, fz: shooterPos.z });
+    }
+    if (died) pts += 100;
+    this.score += pts;
+    const bloodY = enemy.position.y + THREE.MathUtils.clamp(hitY, 0.25, enemy.isQuadruped ? 1.0 : 1.75);
+    this.spawnBloodBurst(new THREE.Vector3(enemy.position.x, bloodY, enemy.position.z));
+    return { died, pts, headshot };
+  }
+
+  fireVsk() {
+    if (!this.player.hasVsk || this.player.carryingFriend || this.player.dead) return;
+    if (this.player.vskCooldown > 0 || this.player.vskReloadTimer > 0) return;
+    if (this.player.vskMag <= 0) {
+      if (this.player.vskReserve > 0) {
+        this.reloadVsk();
+      } else {
+        this.hud.showToast('Sin balas VSK. Busca cajas de armamento en el mapa.', 2.4);
+      }
+      return;
+    }
+
+    this.player.vskMag--;
+    this.player.triggerVskAnim();
+    soundSystem.playVskShot();
+
+    const p = this.player.position;
+    for (const enemy of this.enemies) {
+      if (!enemy.dead && enemy.position.distanceTo(p) < 30) {
+        enemy.hearDistraction(p);
+      }
+    }
+
+    const camPos = this.camera.position;
+    const lookDir = new THREE.Vector3();
+    this.camera.getWorldDirection(lookDir);
+    const muzzleOrigin = camPos.clone().addScaledVector(lookDir, 0.8);
+    muzzleOrigin.y -= 0.12;
+    this.spawnShotgunPellets(muzzleOrigin, lookDir, 2, 0.035);
+
+    // Impacto preciso de rifle automático hasta 38m (prioriza al enemigo más cercano en la mira)
+    let bestEnemy = null;
+    let bestDist = Infinity;
+    let bestHitY = 1.1;
+    for (const enemy of this.enemies) {
+      if (enemy.dead) continue;
+      const aimY = enemy.isQuadruped ? 0.55 : 1.1;
+      const centerPos = new THREE.Vector3(enemy.position.x, enemy.position.y + aimY, enemy.position.z);
+      const toEnemy = centerPos.clone().sub(camPos);
+      const dist = toEnemy.length();
+      if (dist > 38 || dist < 0.2 || dist >= bestDist) continue;
+      toEnemy.divideScalar(dist);
+      if (lookDir.dot(toEnemy) < 0.96) continue;
+      if (lineBlockedByObstacles(p.x, p.z, enemy.position.x, enemy.position.z, this.world)) continue;
+      bestEnemy = enemy;
+      bestDist = dist;
+      bestHitY = camPos.y + lookDir.y * dist - enemy.position.y;
+    }
+
+    if (bestEnemy) {
+      const baseDmg = THREE.MathUtils.lerp(38, 26, Math.min(1, bestDist / 38));
+      const { died, pts, headshot } = this.applyEnemyGunHit(bestEnemy, bestHitY, baseDmg, p, 1.85);
+      if (headshot) this.hud.showToast(`🎯 ¡TIRO EN LA CABEZA! +${pts} pts`, 1.8);
+      else if (died) this.hud.showToast(`¡Abatiste un enemigo con VSK! +${pts} pts`, 1.8);
+    }
+
+    if (multiplayer.isActive) {
+      multiplayer.sendRelay('fire_shotgun', {
+        ox: muzzleOrigin.x, oy: muzzleOrigin.y, oz: muzzleOrigin.z,
+        dx: lookDir.x, dy: lookDir.y, dz: lookDir.z,
+        isVsk: true,
+      });
     }
   }
 
@@ -479,7 +645,8 @@ class VillagorgonaGame {
     let pointsGained = 0;
     for (const enemy of this.enemies) {
       if (enemy.dead) continue;
-      const centerPos = new THREE.Vector3(enemy.position.x, enemy.position.y + 1.1, enemy.position.z);
+      const aimY = enemy.isQuadruped ? 0.55 : 1.1;
+      const centerPos = new THREE.Vector3(enemy.position.x, enemy.position.y + aimY, enemy.position.z);
       const toEnemy = centerPos.clone().sub(camPos);
       const dist = toEnemy.length();
       if (dist > 15 || dist < 0.2) continue;
@@ -491,29 +658,10 @@ class VillagorgonaGame {
 
       // Zona de impacto según altura del rayo donde cruza al enemigo
       const hitY = camPos.y + lookDir.y * dist - enemy.position.y;
-      let mult = 1.0;
-      let pts = 75;
-      if (hitY >= 1.48) {
-        mult = 2.0;
-        pts = 150;
-        headshot = true;
-      } else if (hitY < 0.78) {
-        mult = 0.65;
-        pts = 40;
-      }
-
       const baseDmg = (1 - dist / 17) * 95 + 30;
-      const dmg = Math.round(baseDmg * mult);
-      const died = enemy.takeDamage(dmg, p);
-      if (multiplayer.isActive && !multiplayer.isHost) {
-        multiplayer.sendRelay('enemy_hit', { id: enemy.id, dmg, fx: p.x, fz: p.z });
-      }
-      if (died) pts += 100;
+      const { died, pts, headshot: isHead } = this.applyEnemyGunHit(enemy, hitY, baseDmg, p, 2.0);
+      if (isHead) headshot = true;
       pointsGained += pts;
-      this.score += pts;
-
-      const bloodY = enemy.position.y + THREE.MathUtils.clamp(hitY, 0.5, 1.75);
-      this.spawnBloodBurst(new THREE.Vector3(enemy.position.x, bloodY, enemy.position.z));
       hits++;
       if (died) kills++;
     }
@@ -534,15 +682,15 @@ class VillagorgonaGame {
     }
   }
 
-  spawnShotgunPellets(origin, dir, count = 10) {
+  spawnShotgunPellets(origin, dir, count = 10, spread = 0.16) {
     const pelletGeo = new THREE.BoxGeometry(0.025, 0.025, 0.42);
     const pelletMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
     for (let i = 0; i < count; i++) {
       const m = new THREE.Mesh(pelletGeo, pelletMat);
       const spreadDir = dir.clone();
-      spreadDir.x += (Math.random() - 0.5) * 0.16;
-      spreadDir.y += (Math.random() - 0.5) * 0.12;
-      spreadDir.z += (Math.random() - 0.5) * 0.16;
+      spreadDir.x += (Math.random() - 0.5) * spread;
+      spreadDir.y += (Math.random() - 0.5) * spread * 0.75;
+      spreadDir.z += (Math.random() - 0.5) * spread;
       spreadDir.normalize();
       m.position.copy(origin);
       m.lookAt(origin.clone().add(spreadDir));
@@ -775,6 +923,7 @@ class VillagorgonaGame {
   pauseGame() {
     if (this.state !== 'PLAYING') return;
     this.state = 'PAUSED';
+    this.hud.setPhoneOpen(false);
     pauseScreen.classList.remove('hidden');
     this.updatePointerHint();
     if (document.pointerLockElement) document.exitPointerLock?.();
@@ -800,21 +949,167 @@ class VillagorgonaGame {
     this.hud.showToast('Misión reiniciada. Usa C para agacharte y los arbustos para ocultarte.', 4.5);
   }
 
+  loadSavedOptions() {
+    try {
+      const raw = localStorage.getItem('5hunter_opts_v1');
+      if (!raw) return;
+      const opts = JSON.parse(raw);
+      if (Number.isFinite(opts.masterVol)) soundSystem.setMasterVolume(opts.masterVol);
+      if (Number.isFinite(opts.voiceVol)) soundSystem.setVoiceVolume(opts.voiceVol);
+      if (Number.isFinite(opts.sensitivity)) this.mouseSensitivity = opts.sensitivity;
+    } catch {}
+  }
+
+  saveOptions() {
+    try {
+      localStorage.setItem('5hunter_opts_v1', JSON.stringify({
+        masterVol: soundSystem.masterVolume,
+        voiceVol: soundSystem.voiceVolume,
+        sensitivity: this.mouseSensitivity,
+      }));
+    } catch {}
+  }
+
+  showMenuSubscreen(view) {
+    this.activeMenuScreen = view;
+    document.getElementById('menu-home-view')?.classList.toggle('hidden', view !== 'home');
+    document.getElementById('menu-solo-view')?.classList.toggle('hidden', view !== 'solo');
+    document.getElementById('menu-mp-view')?.classList.toggle('hidden', view !== 'group');
+    document.getElementById('menu-options-view')?.classList.toggle('hidden', view !== 'options');
+    document.getElementById('menu-guide-view')?.classList.toggle('hidden', view !== 'guide');
+    if (view === 'group' && !multiplayer.isActive) {
+      multiplayer.listRooms();
+    }
+  }
+
+  bindMenuAndOptionsUI() {
+    document.getElementById('btn-menu-solo')?.addEventListener('click', () => {
+      soundSystem.ensureContext();
+      this.showMenuSubscreen('solo');
+    });
+    document.getElementById('btn-menu-group')?.addEventListener('click', () => {
+      soundSystem.ensureContext();
+      this.showMenuSubscreen('group');
+    });
+    document.getElementById('btn-menu-options')?.addEventListener('click', () => {
+      soundSystem.ensureContext();
+      this.showMenuSubscreen('options');
+    });
+    document.getElementById('btn-menu-guide')?.addEventListener('click', () => {
+      soundSystem.ensureContext();
+      this.showMenuSubscreen('guide');
+    });
+
+    document.getElementById('btn-solo-back')?.addEventListener('click', () => this.showMenuSubscreen('home'));
+    document.getElementById('btn-options-back')?.addEventListener('click', () => this.showMenuSubscreen('home'));
+    document.getElementById('btn-guide-back')?.addEventListener('click', () => this.showMenuSubscreen('home'));
+
+    const masterSlider = document.getElementById('opt-master-vol');
+    const masterVal = document.getElementById('opt-master-val');
+    const voiceSlider = document.getElementById('opt-voice-vol');
+    const voiceVal = document.getElementById('opt-voice-val');
+    const sensSlider = document.getElementById('opt-sensitivity');
+    const sensVal = document.getElementById('opt-sens-val');
+
+    if (masterSlider && masterVal) {
+      const pct = Math.round(soundSystem.masterVolume * 100);
+      masterSlider.value = String(pct);
+      masterVal.textContent = `${pct}%`;
+      masterSlider.addEventListener('input', () => {
+        const v = Number(masterSlider.value) / 100;
+        soundSystem.setMasterVolume(v);
+        masterVal.textContent = `${masterSlider.value}%`;
+        this.saveOptions();
+      });
+    }
+
+    if (voiceSlider && voiceVal) {
+      const pct = Math.round(soundSystem.voiceVolume * 100);
+      voiceSlider.value = String(pct);
+      voiceVal.textContent = `${pct}%`;
+      voiceSlider.addEventListener('input', () => {
+        const v = Number(voiceSlider.value) / 100;
+        soundSystem.setVoiceVolume(v);
+        voiceVal.textContent = `${voiceSlider.value}%`;
+        this.saveOptions();
+      });
+    }
+
+    if (sensSlider && sensVal) {
+      sensSlider.value = String(Math.round(this.mouseSensitivity * 100));
+      sensVal.textContent = `${this.mouseSensitivity.toFixed(1)}x`;
+      sensSlider.addEventListener('input', () => {
+        const s = Number(sensSlider.value) / 100;
+        this.mouseSensitivity = s;
+        if (this.player) this.player.mouseSensitivity = s;
+        sensVal.textContent = `${s.toFixed(1)}x`;
+        this.saveOptions();
+      });
+    }
+
+    const optMicVu = document.getElementById('opt-mic-vu');
+    if (optMicVu) optMicVu.innerHTML = this.createVuBarsHtml(16);
+    document.getElementById('btn-opt-mic-test')?.addEventListener('click', () => this.toggleVoiceChat(true));
+  }
+
+  escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  createVuBarsHtml(count = 10) {
+    let html = '';
+    for (let i = 0; i < count; i++) {
+      const tier = i >= count * 0.75 ? 'high' : i >= count * 0.45 ? 'mid' : 'low';
+      html += `<span class="vu-bar ${tier}"></span>`;
+    }
+    return html;
+  }
+
+  applyVuLevel(container, level) {
+    if (!container) return;
+    const bars = container.children;
+    const total = bars.length;
+    if (!total) return;
+    const litCount = level > 0.025 ? Math.max(1, Math.round(Math.min(1, level) * total)) : 0;
+    for (let i = 0; i < total; i++) {
+      bars[i].classList.toggle('lit', i < litCount);
+    }
+  }
+
+  updateMicButtonsUi() {
+    for (const id of ['btn-room-mic', 'btn-opt-mic-test']) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.classList.toggle('active', this.micActive);
+      if (id === 'btn-room-mic') {
+        btn.textContent = this.micActive ? '🎙️ MIC ACTIVO' : '🎙️ ACTIVAR MIC';
+      } else {
+        btn.textContent = this.micActive ? '🎙️ DETENER PRUEBA' : 'PROBAR MICRÓFONO';
+      }
+    }
+  }
+
   bindMultiplayerUI() {
-    const btnOpen = document.getElementById('btn-mp-open');
-    const lobbyBox = document.getElementById('mp-lobby-box');
     const joinCreate = document.getElementById('mp-join-create');
     const roomView = document.getElementById('mp-room-view');
     const btnBack = document.getElementById('btn-mp-back');
     const btnCreate = document.getElementById('btn-mp-create');
     const btnJoin = document.getElementById('btn-mp-join');
+    const btnRefresh = document.getElementById('btn-mp-refresh');
     const btnCopy = document.getElementById('btn-mp-copy');
     const btnMpStart = document.getElementById('btn-mp-start');
     const btnLeave = document.getElementById('btn-mp-leave');
+    const btnRoomMic = document.getElementById('btn-room-mic');
+    const roomMapSelect = document.getElementById('mp-room-map-select');
+    const createMapSelect = document.getElementById('mp-create-map');
+    const publicToggle = document.getElementById('mp-public-toggle');
     const nameInput = document.getElementById('mp-name-input');
     const codeInput = document.getElementById('mp-code-input');
     const errEl = document.getElementById('mp-error');
-    const briefEl = document.querySelector('#start-screen .mission-brief');
     const mapCards = document.querySelectorAll('#map-selector .map-card');
 
     mapCards.forEach((card) => {
@@ -825,6 +1120,7 @@ class VillagorgonaGame {
           return;
         }
         this.selectedMap = mapId;
+        if (createMapSelect) createMapSelect.value = mapId;
         mapCards.forEach((c) => c.classList.toggle('active', c === card));
       });
     });
@@ -835,31 +1131,41 @@ class VillagorgonaGame {
       errEl.classList.toggle('hidden', !msg);
     };
 
-    btnOpen?.addEventListener('click', () => {
-      lobbyBox?.classList.remove('hidden');
-      btnOpen.classList.add('hidden');
-      btnStart.classList.add('hidden');
-      briefEl?.classList.add('hidden');
-      showErr('');
-    });
+    const netPill = document.getElementById('mp-net-pill');
 
     btnBack?.addEventListener('click', () => {
-      lobbyBox?.classList.add('hidden');
-      btnOpen?.classList.remove('hidden');
-      btnStart.classList.remove('hidden');
-      briefEl?.classList.remove('hidden');
+      if (multiplayer.isActive) {
+        multiplayer.leaveRoom();
+      }
+      if (netPill) netPill.textContent = 'MODO LISTO';
       showErr('');
+      this.showMenuSubscreen('home');
     });
 
     btnCreate?.addEventListener('click', () => {
       showErr('');
-      multiplayer.createRoom(nameInput?.value.trim() || 'Anfitrión', 'Sebas', this.selectedMap);
+      const chosenMap = createMapSelect?.value || this.selectedMap;
+      const isPub = publicToggle ? publicToggle.checked : true;
+      multiplayer.createRoom(nameInput?.value.trim() || 'Anfitrión', 'Sebas', chosenMap, isPub);
     });
 
     btnJoin?.addEventListener('click', () => {
       showErr('');
       multiplayer.joinRoom(codeInput?.value || '', nameInput?.value.trim() || 'Jugador');
     });
+
+    btnRefresh?.addEventListener('click', () => {
+      showErr('');
+      multiplayer.listRooms();
+    });
+
+    roomMapSelect?.addEventListener('change', () => {
+      if (multiplayer.isActive && multiplayer.isHost) {
+        multiplayer.selectMap(roomMapSelect.value);
+      }
+    });
+
+    btnRoomMic?.addEventListener('click', () => this.toggleVoiceChat(true));
 
     btnCopy?.addEventListener('click', () => {
       const code = multiplayer.room?.code;
@@ -875,9 +1181,11 @@ class VillagorgonaGame {
       roomView?.classList.add('hidden');
       joinCreate?.classList.remove('hidden');
       showErr('');
+      multiplayer.listRooms();
     });
 
     multiplayer.on('room_error', (msg) => showErr(msg));
+    multiplayer.on('rooms_list', (rooms) => this.renderRoomsList(rooms));
     multiplayer.on('room_update', (room) => this.renderMpRoom(room));
     multiplayer.on('game_started', () => this.startMultiplayerGame());
 
@@ -890,8 +1198,13 @@ class VillagorgonaGame {
       if (!data) return;
       const origin = new THREE.Vector3(data.ox, data.oy, data.oz);
       const dir = new THREE.Vector3(data.dx, data.dy, data.dz);
-      this.spawnShotgunPellets(origin, dir, 6);
-      soundSystem.playSfx('shotgun_fire', 0.65, 0.16, origin);
+      if (data.isVsk) {
+        this.spawnShotgunPellets(origin, dir, 2, 0.035);
+        soundSystem.playVskShot(origin);
+      } else {
+        this.spawnShotgunPellets(origin, dir, 6);
+        soundSystem.playSfx('shotgun_fire', 0.65, 0.16, origin);
+      }
     });
 
     multiplayer.on('net:enemy_hit', ({ data }) => {
@@ -939,6 +1252,13 @@ class VillagorgonaGame {
       }
     });
 
+    multiplayer.on('net:voice_level', ({ from, data }) => {
+      this.voiceLevels.set(from, {
+        level: Math.max(0, Math.min(1, Number(data?.level) || 0)),
+        ts: performance.now(),
+      });
+    });
+
     multiplayer.on('net:voice_audio', ({ from, data }) => {
       const rp = this.remotePlayers.get(from);
       if (rp?.isDog) {
@@ -948,7 +1268,7 @@ class VillagorgonaGame {
       if (!data?.audio) return;
       try {
         const audio = new Audio(data.audio);
-        audio.volume = 0.85;
+        audio.volume = Math.max(0, Math.min(1, 0.85 * soundSystem.voiceVolume * soundSystem.masterVolume));
         audio.play().catch(() => {});
         if (rp?.speakSprite) {
           rp.speakSprite.visible = true;
@@ -958,29 +1278,86 @@ class VillagorgonaGame {
     });
   }
 
-  async toggleVoiceChat() {
+  renderRoomsList(rooms = []) {
+    const listEl = document.getElementById('mp-rooms-list');
+    if (!listEl) return;
+    if (!rooms.length) {
+      listEl.innerHTML = '<div class="mp-rooms-empty">No hay salas públicas activas ahora mismo. ¡Crea una sala nueva!</div>';
+      return;
+    }
+    const mapNames = {
+      rescue: '🌲 Villagorgona',
+      maze: '🧱 Laberinto Bruja',
+      slum: '🏚️ Barrio Maldito',
+    };
+    listEl.innerHTML = '';
+    for (const r of rooms) {
+      const row = document.createElement('div');
+      row.className = 'mp-room-row';
+      const disabled = r.started || r.playerCount >= (r.maxPlayers || 4);
+      row.innerHTML = `
+        <div class="mp-room-row-info">
+          <div class="mp-room-row-title">Sala ${this.escapeHtml(r.code)} · ${this.escapeHtml(r.hostName)}</div>
+          <div class="mp-room-row-meta">${mapNames[r.mapId] || '🌲 Villagorgona'} · ${r.playerCount}/${r.maxPlayers || 4} cazadores · ${r.started ? 'En partida' : 'En espera'}</div>
+        </div>
+        <button class="online-cta-btn mp-room-join-btn" ${disabled ? 'disabled' : ''}>${r.started ? 'JUGANDO' : r.playerCount >= 4 ? 'LLENA' : 'UNIRSE'}</button>
+      `;
+      const btn = row.querySelector('button');
+      if (btn && !disabled) {
+        btn.addEventListener('click', () => {
+          const nameInput = document.getElementById('mp-name-input');
+          multiplayer.joinRoom(r.code, nameInput?.value.trim() || 'Jugador');
+        });
+      }
+      listEl.appendChild(row);
+    }
+  }
+
+  async toggleVoiceChat(silentToast = false) {
     if (this.micActive) {
       this.micActive = false;
+      this.localVoiceLevel = 0;
       try { this.micRecorder?.stop(); } catch {}
+      try { this.micAudioCtx?.close(); } catch {}
       this.micStream?.getTracks()?.forEach((t) => t.stop());
       this.micRecorder = null;
       this.micStream = null;
-      this.hud.showToast('🎙️ Micrófono desactivado.', 2.0);
+      this.micAnalyser = null;
+      this.micDataArray = null;
+      this.micAudioCtx = null;
+      this.updateMicButtonsUi();
+      if (multiplayer.isActive) multiplayer.sendRelay('voice_level', { level: 0 });
+      if (!silentToast) this.hud.showToast('🎙️ Micrófono desactivado.', 2.0);
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      this.hud.showToast('Tu navegador no soporta micrófono.', 2.5);
+      if (!silentToast) this.hud.showToast('Tu navegador no soporta micrófono.', 2.5);
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       this.micStream = stream;
       this.micActive = true;
+
+      // Analizador en tiempo real para las barras de voz (VU meter) en sala y opciones
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          this.micAudioCtx = new AudioCtx();
+          const src = this.micAudioCtx.createMediaStreamSource(stream);
+          this.micAnalyser = this.micAudioCtx.createAnalyser();
+          this.micAnalyser.fftSize = 256;
+          this.micDataArray = new Uint8Array(this.micAnalyser.fftSize);
+          src.connect(this.micAnalyser);
+        }
+      } catch {}
+
+      this.updateMicButtonsUi();
       const recorder = new MediaRecorder(stream);
       this.micRecorder = recorder;
       recorder.ondataavailable = (ev) => {
         if (!ev.data || ev.data.size < 120 || !this.micActive) return;
-        if (this.player.isDog) {
+        if (this.state === 'PLAYING' && this.player?.isDog) {
           const now = performance.now();
           if (now - this.lastMicBarkTs > 1200) {
             this.lastMicBarkTs = now;
@@ -998,16 +1375,59 @@ class VillagorgonaGame {
         if (!multiplayer.isActive) return;
         const reader = new FileReader();
         reader.onloadend = () => {
-          if (typeof reader.result === 'string' && !this.player.isDog) {
+          if (typeof reader.result === 'string' && (!this.player?.isDog || this.state === 'MENU')) {
             multiplayer.sendRelay('voice_audio', { audio: reader.result });
           }
         };
         reader.readAsDataURL(ev.data);
       };
       recorder.start(350);
-      this.hud.showToast('🎙️ Micrófono activado (presiona T para silenciar).', 2.8);
+      if (!silentToast) this.hud.showToast('🎙️ Micrófono activado (presiona T para silenciar).', 2.8);
     } catch {
-      this.hud.showToast('No se pudo acceder al micrófono.', 2.5);
+      this.micActive = false;
+      this.updateMicButtonsUi();
+      if (!silentToast) this.hud.showToast('No se pudo acceder al micrófono.', 2.5);
+    }
+  }
+
+  updateLobbyVoiceMeter() {
+    let rawLevel = 0;
+    if (this.micActive && this.micAnalyser && this.micDataArray) {
+      this.micAnalyser.getByteTimeDomainData(this.micDataArray);
+      let sumSq = 0;
+      for (let i = 0; i < this.micDataArray.length; i++) {
+        const v = (this.micDataArray[i] - 128) / 128;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / this.micDataArray.length);
+      rawLevel = Math.min(1, Math.max(0, (rms - 0.015) * 6.5));
+    }
+    this.localVoiceLevel = Math.max(rawLevel, this.localVoiceLevel * 0.82);
+
+    const optVu = document.getElementById('opt-mic-vu');
+    if (optVu) this.applyVuLevel(optVu, this.localVoiceLevel);
+
+    if (multiplayer.isActive) {
+      const now = performance.now();
+      if (this.micActive && now - this.lastVoiceLevelEmit > 85) {
+        this.lastVoiceLevelEmit = now;
+        multiplayer.sendRelay('voice_level', { level: Number(this.localVoiceLevel.toFixed(2)) });
+      }
+      document.querySelectorAll('#mp-char-grid .voice-vu-meter[data-vu-peer]').forEach((vuEl) => {
+        const peerId = vuEl.dataset.vuPeer;
+        if (!peerId) {
+          this.applyVuLevel(vuEl, 0);
+          return;
+        }
+        let lvl = 0;
+        if (peerId === multiplayer.selfId) {
+          lvl = this.localVoiceLevel;
+        } else {
+          const entry = this.voiceLevels.get(peerId);
+          if (entry && now - entry.ts < 550) lvl = entry.level;
+        }
+        this.applyVuLevel(vuEl, lvl);
+      });
     }
   }
 
@@ -1015,9 +1435,11 @@ class VillagorgonaGame {
     const joinCreate = document.getElementById('mp-join-create');
     const roomView = document.getElementById('mp-room-view');
     const codeBadge = document.getElementById('mp-room-code');
+    const playerListEl = document.getElementById('mp-player-list');
     const grid = document.getElementById('mp-char-grid');
     const btnMpStart = document.getElementById('btn-mp-start');
     const waitNote = document.getElementById('mp-wait-note');
+    const roomMapSelect = document.getElementById('mp-room-map-select');
 
     if (!room) {
       roomView?.classList.add('hidden');
@@ -1025,6 +1447,10 @@ class VillagorgonaGame {
       return;
     }
 
+    const netPill = document.getElementById('mp-net-pill');
+    if (netPill) {
+      netPill.textContent = multiplayer.mode === 'ws' ? 'ONLINE · SALA ACTIVA' : 'SALA LOCAL ACTIVA';
+    }
     joinCreate?.classList.add('hidden');
     roomView?.classList.remove('hidden');
     if (codeBadge) codeBadge.textContent = room.code;
@@ -1033,31 +1459,78 @@ class VillagorgonaGame {
 
     const activeMap = room.mapId || 'rescue';
     this.selectedMap = activeMap;
+    if (roomMapSelect) {
+      roomMapSelect.value = activeMap;
+      roomMapSelect.disabled = !multiplayer.isHost;
+    }
     document.querySelectorAll('#map-selector .map-card').forEach((c) => {
       c.classList.toggle('active', c.dataset.map === activeMap);
     });
 
+    // Columna izquierda: listado de nombres que van entrando + bots IA restantes
+    if (playerListEl) {
+      playerListEl.innerHTML = '';
+      for (const pl of room.players) {
+        const isMe = pl.id === multiplayer.selfId;
+        const row = document.createElement('div');
+        row.className = `mp-player-row${isMe ? ' me' : ''}`;
+        row.innerHTML = `
+          <div class="mp-player-name">${pl.isHost ? '👑 ' : ''}${this.escapeHtml(pl.name)}${isMe ? ' (Tú)' : ''}</div>
+          <span class="mp-player-char-tag">${this.escapeHtml(pl.character)}</span>
+        `;
+        playerListEl.appendChild(row);
+      }
+      const botIds = multiplayer.getBotCharacterIds();
+      for (const bId of botIds) {
+        const row = document.createElement('div');
+        row.className = 'mp-player-row bot';
+        row.innerHTML = `
+          <div class="mp-player-name">🤖 Bot IA (${bId})</div>
+          <span class="mp-player-char-tag">Auto</span>
+        `;
+        playerListEl.appendChild(row);
+      }
+    }
+
+    // Columna derecha: Cara 3D estática + selección + barras de voz debajo de cada personaje
     if (!grid) return;
     grid.innerHTML = '';
     for (const ch of PLAYABLE_CHARACTERS) {
       const owner = room.players.find((p) => p.character === ch.id);
       const isMine = owner?.id === multiplayer.selfId;
       const isTaken = Boolean(owner && !isMine);
+      const portraitSrc = this.characterPortraits?.[ch.id] || '';
 
       const card = document.createElement('div');
-      card.className = `mp-char-card${isMine ? ' mine' : ''}${isTaken ? ' taken' : ''}`;
+      card.className = `mp-char-card-v2${isMine ? ' mine' : ''}${isTaken ? ' taken' : ''}`;
       card.innerHTML = `
-        <div class="mp-char-name">${ch.id}</div>
-        <div class="mp-char-role">${ch.role}</div>
-        <div class="mp-char-owner">${
-          isMine ? `★ Tú (${owner.name})` : isTaken ? `👤 ${owner.name}` : '🤖 Bot IA'
-        }</div>
+        <div class="mp-char-top">
+          <div class="mp-char-portrait-wrap">
+            ${
+              portraitSrc
+                ? `<img class="mp-char-portrait" src="${portraitSrc}" alt="Cara 3D de ${ch.id}" />`
+                : `<span class="mp-char-portrait-fallback">${ch.id[0]}</span>`
+            }
+          </div>
+          <div class="mp-char-meta">
+            <div class="mp-char-name">${ch.id}</div>
+            <div class="mp-char-role">${ch.role}</div>
+            <div class="mp-char-owner">${
+              isMine ? `★ Tú (${this.escapeHtml(owner.name)})` : isTaken ? `👤 ${this.escapeHtml(owner.name)}` : '🤖 Bot IA'
+            }</div>
+          </div>
+        </div>
+        <div class="voice-vu-wrap" title="Nivel de voz en vivo">
+          <span class="voice-vu-icon">${owner ? '🎙️' : '🤖'}</span>
+          <div class="voice-vu-meter" data-vu-peer="${owner ? this.escapeHtml(owner.id) : ''}">${this.createVuBarsHtml(10)}</div>
+        </div>
       `;
       if (!isTaken && !isMine) {
         card.addEventListener('click', () => multiplayer.selectCharacter(ch.id));
       }
       grid.appendChild(card);
     }
+    this.updateMicButtonsUi();
   }
 
   loadMapLevel(mapId, seed = 12345) {
@@ -1103,7 +1576,7 @@ class VillagorgonaGame {
             patrolPoints: p.points,
             speed: isBossWitch ? 2.8 : 2.5 + (idx % 3) * 0.2,
             chaseSpeed: isBossWitch ? 6.1 : 5.8,
-            damage: isBossWitch ? 26 : 22,
+            damage: isBossWitch ? 26 : 15,
           });
           if (isBossWitch) {
             enemy.immortal = true;
@@ -1122,6 +1595,30 @@ class VillagorgonaGame {
       const { enemies, wifeBoss } = createVillageEnemies(this.scene, this.world);
       this.enemies = enemies;
       this.wifeBoss = wifeBoss;
+      for (const e of this.enemies) {
+        if (!e.isQuadruped) continue;
+        e.onFlybyScare = () => {
+          this.hud.showToast('👁️ ¡Algo acaba de cruzar corriendo entre los árboles!', 2.6);
+        };
+        e.onAbductStart = (victim) => {
+          const isMe = victim === this.player;
+          this.hud.showToast(
+            isMe
+              ? '💀 ¡El Acechador te atrapó y te arrastra al bosque! ¡Dispara para soltarte!'
+              : `⚠️ ¡El Acechador se llevó a ${victim?.name || 'un compañero'} lejos hacia el bosque!`,
+            4.2
+          );
+        };
+        e.onAbductEnd = (victim, rescued) => {
+          const isMe = victim === this.player;
+          this.hud.showToast(
+            rescued
+              ? `💥 ¡El Acechador soltó a ${isMe ? 'ti' : victim?.name || 'tu amigo'} y huyó!`
+              : `🌲 ¡El Acechador dejó a ${isMe ? 'ti' : victim?.name || 'tu amigo'} tirado lejos de los demás!`,
+            3.6
+          );
+        };
+      }
     }
 
     this.companions = this.world.companions.map(
@@ -1263,7 +1760,10 @@ class VillagorgonaGame {
         flash: this.player.flashlightOn,
         carry: this.player.carryingFriend,
         anim: this.player.currentAnimState || 'idle',
-        gun: Boolean(this.player.hasShotgun && this.player.getEquippedItem() === 'shotgun'),
+        gun: Boolean(
+          (this.player.hasShotgun && this.player.getEquippedItem() === 'shotgun') ||
+          (this.player.hasVsk && this.player.getEquippedItem() === 'vsk')
+        ),
         dog: Boolean(this.player.isDog),
       });
     }
@@ -1505,7 +2005,46 @@ class VillagorgonaGame {
       sh.collected = Boolean(sh.isHordeDrop);
       sh.mesh.visible = !sh.isHordeDrop;
     }
+    if (Array.isArray(this.world.craftPickups)) {
+      for (const cp of this.world.craftPickups) {
+        cp.collected = false;
+        cp.mesh.userData.collected = false;
+        cp.mesh.visible = true;
+      }
+    }
+    if (Array.isArray(this.world.medkitPickups)) {
+      for (const mk of this.world.medkitPickups) {
+        mk.collected = false;
+        mk.mesh.userData.collected = false;
+        mk.mesh.visible = true;
+      }
+    }
+    if (Array.isArray(this.world.gunBoxPickups)) {
+      for (const gb of this.world.gunBoxPickups) {
+        gb.collected = false;
+        gb.mesh.userData.collected = false;
+        gb.mesh.visible = true;
+      }
+    }
     this.world.exitBeacon.visible = false;
+  }
+
+  craftBandage() {
+    if (this.player.cloth < 1 || this.player.alcohol < 1) {
+      this.hud.showToast('Necesitas 1 Tela y 1 Alcohol del mapa para construir una venda.', 2.6);
+      return;
+    }
+    this.player.cloth -= 1;
+    this.player.alcohol -= 1;
+    this.player.bandages += 1;
+    soundSystem.playPickup();
+    this.hud.renderInventoryModal({
+      player: this.player,
+      medsCollected: this.medsCollected,
+      medsTotal: this.medsTotal,
+      score: this.score,
+    });
+    this.hud.showToast(`🩹 Construiste 1 Venda (Total: ${this.player.bandages}). Equípala en un slot 1-5 para curarte.`, 3.2);
   }
 
   spawnWitchTotem(pos) {
@@ -1699,6 +2238,82 @@ class VillagorgonaGame {
       }
     }
 
+    // 2.4 Materiales del mapa para construir vendas (Tela y Alcohol)
+    if (Array.isArray(this.world.craftPickups)) {
+      for (const cp of this.world.craftPickups) {
+        if (cp.collected) continue;
+        if (Math.hypot(p.x - cp.x, p.z - cp.z) < 2.4) {
+          const label = cp.kind === 'cloth' ? 'Tela limpia (+1)' : 'Alcohol antiséptico (+1)';
+          this.hud.setInteractPrompt(`Recoger ${label}`);
+          this.pendingAction = () => {
+            cp.collected = true;
+            cp.mesh.userData.collected = true;
+            cp.mesh.visible = false;
+            if (cp.kind === 'cloth') this.player.cloth++;
+            else this.player.alcohol++;
+            soundSystem.playPickup();
+            const canCraft = this.player.cloth >= 1 && this.player.alcohol >= 1;
+            const hint = canCraft
+              ? '¡Ya puedes construir 1 Venda en Mochila [I]!'
+              : `Tela: ${this.player.cloth} · Alcohol: ${this.player.alcohol}`;
+            this.hud.showToast(`Recogiste ${label}. ${hint}`, 3.0);
+          };
+          return;
+        }
+      }
+    }
+
+    // 2.4b Botiquines 3D (otorgan +1 Venda directa)
+    if (Array.isArray(this.world.medkitPickups)) {
+      for (const mk of this.world.medkitPickups) {
+        if (mk.collected) continue;
+        if (Math.hypot(p.x - mk.x, p.z - mk.z) < 2.4) {
+          this.hud.setInteractPrompt('Recoger Botiquín (+1 Venda)');
+          this.pendingAction = () => {
+            mk.collected = true;
+            mk.mesh.userData.collected = true;
+            mk.mesh.visible = false;
+            this.player.bandages += 1;
+            soundSystem.playPickup();
+            this.hud.showToast(`🩹 Recogiste 1 Botiquín (+1 Venda · Total: ${this.player.bandages}).`, 2.8);
+          };
+          return;
+        }
+      }
+    }
+
+    // 2.4c Cajas de armamento (Rifle VSK automático + munición)
+    if (Array.isArray(this.world.gunBoxPickups)) {
+      for (const gb of this.world.gunBoxPickups) {
+        if (gb.collected) continue;
+        if (Math.hypot(p.x - gb.x, p.z - gb.z) < 2.5) {
+          const alreadyHas = this.player.hasVsk;
+          this.hud.setInteractPrompt(
+            alreadyHas ? 'Recoger Balas VSK (+45)' : 'Abrir Caja de Armamento (Rifle VSK)'
+          );
+          this.pendingAction = () => {
+            gb.collected = true;
+            gb.mesh.userData.collected = true;
+            gb.mesh.visible = false;
+            if (!this.player.hasVsk) {
+              this.player.hasVsk = true;
+              this.player.vskMag = this.player.vskMagSize;
+              this.player.vskReserve += gb.ammo || 60;
+              this.hud.showToast(
+                `🎯 ¡Recogiste el Rifle VSK (${this.player.vskMag} + ${this.player.vskReserve} balas)! Presiona I para equiparlo.`,
+                4.2
+              );
+            } else {
+              this.player.vskReserve += 45;
+              this.hud.showToast(`🔋 +45 Balas VSK (Reserva: ${this.player.vskReserve}).`, 2.8);
+            }
+            soundSystem.playPickup();
+          };
+          return;
+        }
+      }
+    }
+
     // 2.5 Piedras individuales en el suelo (solo la piedra que estás apuntando)
     for (const r of this.world.rockPickups) {
       r.mesh.material.emissive.setHex(0x000000);
@@ -1803,6 +2418,19 @@ class VillagorgonaGame {
         );
         return;
       }
+    } else if (this.player.getEquippedItem() === 'vsk') {
+      if (this.player.vskReloadTimer > 0) {
+        this.hud.setInteractPrompt('Recargando Rifle VSK...');
+        return;
+      }
+      if (this.player.vskMag <= 0) {
+        this.hud.setInteractPrompt(
+          this.player.vskReserve > 0
+            ? 'Sin balas VSK — Presiona R para recargar'
+            : 'Sin balas VSK — Busca cajas militares en el mapa'
+        );
+        return;
+      }
     }
 
     this.hud.setInteractPrompt(null);
@@ -1872,6 +2500,7 @@ class VillagorgonaGame {
         // Si la piedra golpea directamente a un enemigo en vuelo, lo aturde 4s con estrellitas y desaparece
         let hitEnemy = false;
         for (const enemy of this.enemies) {
+          if (enemy.dead) continue;
           if (Math.hypot(enemy.position.x - r.mesh.position.x, enemy.position.z - r.mesh.position.z) < 1.65 && r.mesh.position.y < 2.3) {
             enemy.triggerHitStagger(r.owner ? r.owner.position : this.player.position);
             soundSystem.playHit();
@@ -2157,6 +2786,14 @@ class VillagorgonaGame {
       try {
         this.elapsedTime += dt;
         this.player.update(dt, false);
+        if (
+          this.leftMouseDown &&
+          !this.inventoryOpen &&
+          document.pointerLockElement === document.body &&
+          this.player.getEquippedItem() === 'vsk'
+        ) {
+          this.fireVsk();
+        }
         soundSystem.updateListener(this.player.position, this.player.yaw);
         for (const rp of this.remotePlayers.values()) {
           rp.update(dt, this.player.position);
@@ -2317,7 +2954,7 @@ class VillagorgonaGame {
             enemy.group.visible = distSq <= this.npcCullDistSq;
             if (enemy.group.visible) {
               const animSt = enemy.dead ? 'death' : (enemy.currentAnimState || 'idle');
-              if (!enemy.dead || (enemy.instance?._deathElapsed ?? 0) < 0.9) {
+              if (!enemy.dead || (enemy.instance?._deathElapsed ?? 0) < 4.5) {
                 updateCharacterAnimation(enemy.instance, {
                   state: animSt,
                   time: enemy.animTime,
@@ -2367,12 +3004,12 @@ class VillagorgonaGame {
       if (this.deathTimer <= 0) {
         this.triggerGameOver('Los guerreros de Villagorgona y su mujer lograron derribarte.');
       }
-    } else if (this.state === 'MENU') {
+    } else if (this.state === 'MENU' || this.state === 'LOADING') {
       this.elapsedTime += dt;
-      this.updateWorldEffects(dt);
-      // Vista panorámica suave en menú
-      this.camera.position.set(Math.sin(this.elapsedTime * 0.15) * 14, 10, 126);
-      this.camera.lookAt(0, 2, 70);
+      this.menuScene?.update(dt);
+      this.updateLobbyVoiceMeter();
+      this.renderer.render(this.menuScene.scene, this.menuScene.camera);
+      return;
     }
 
     const skybox = this.world?.getSkybox?.();

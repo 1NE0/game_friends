@@ -14,6 +14,26 @@ export function updateCharacterAnimation(instance, {
     const hasIdleClip = keys.some((k) => k.includes('idle') || k.includes('stand') || k.includes('breath'));
     const hasCrouchClip = keys.some((k) => k.includes('crouch') || k.includes('sneak'));
 
+    if (state === 'abducted') {
+      if (instance._activeState !== 'abducted') {
+        instance.mixer.stopAllAction();
+        const idleClip = findBestClip(instance.actions, 'idle');
+        if (idleClip) {
+          idleClip.reset().setEffectiveWeight(1).play();
+          idleClip.time = 0.08;
+          idleClip.paused = true;
+          instance.mixer.update(0.001);
+        }
+        instance._activeAction = idleClip || null;
+        instance._activeState = 'abducted';
+      }
+      if (instance.modelRoot) {
+        instance.modelRoot.rotation.set(0.12, 0, 0);
+        instance.modelRoot.position.set(0, instance.basePosY ?? 0, 0);
+      }
+      return;
+    }
+
     if (state === 'sleeping' || state === 'carried') {
       const idleClip = findBestClip(instance.actions, 'idle');
       if (idleClip) {
@@ -40,16 +60,59 @@ export function updateCharacterAnimation(instance, {
 
     if (state === 'death') {
       instance._deathElapsed = (instance._deathElapsed ?? 0) + dt;
-      const tFall = Math.min(1, instance._deathElapsed / 0.75);
-      const ease = 1 - Math.pow(1 - tFall, 2);
       instance.group.scale.y = 1.0;
 
-      if (instance.modelRoot) {
-        instance.modelRoot.rotation.x = -ease * (Math.PI / 2);
-        instance.modelRoot.position.y = (instance.basePosY ?? 0) + ease * 0.22;
+      const deathClip = instance.actions.death;
+      if (deathClip) {
+        if (instance._activeAction !== deathClip || instance._activeState !== 'death') {
+          instance._activeAction?.fadeOut(0.1);
+          deathClip.reset();
+          deathClip.paused = false;
+          deathClip.timeScale = 1.0;
+          deathClip.setLoop(THREE.LoopOnce, 1);
+          deathClip.clampWhenFinished = true;
+          deathClip.setEffectiveWeight(1).play();
+          instance._activeAction = deathClip;
+          instance._activeState = 'death';
+        }
+        // Sword And Shield Death.fbx termina boca abajo sobre el suelo en ~3.15s (luego vuelve a levantarse en 3.9s)
+        const fallEndTime = Math.min(3.15, Math.max(0.5, (deathClip.getClip()?.duration ?? 3.9) - 0.7));
+        if (deathClip.time < fallEndTime) {
+          instance.mixer.update(dt);
+          if (deathClip.time >= fallEndTime) {
+            deathClip.time = fallEndTime;
+            deathClip.paused = true;
+            instance.mixer.update(0);
+          }
+        }
+        if (instance.modelRoot) {
+          const dropStart = Math.max(0.5, fallEndTime - 1.35);
+          const p = THREE.MathUtils.clamp((deathClip.time - dropStart) / Math.max(0.2, fallEndTime - dropStart), 0, 1);
+          const dropEase = p * p * (3 - 2 * p);
+          instance.modelRoot.rotation.set(0, 0, 0);
+          instance.modelRoot.position.y = (instance.basePosY ?? 0) - dropEase * 0.80;
+          instance.modelRoot.position.z = 0;
+        }
+        return;
       }
 
-      const idleClip = findBestClip(instance.actions, 'idle');
+      const tFall = Math.min(1, instance._deathElapsed / 0.75);
+      const ease = 1 - Math.pow(1 - tFall, 2);
+
+      const isCrawl = !keys.some((k) => k.includes('idle')) && Boolean(instance.actions.walk);
+      if (instance.modelRoot) {
+        if (isCrawl) {
+          // Para el cuadrúpedo: colapsa de pecho contra el suelo sin levantar patas ni hundirse
+          instance.group.scale.y = 1.0 - ease * 0.72;
+          instance.modelRoot.rotation.set(ease * 0.14, 0, ease * 0.25);
+          instance.modelRoot.position.y = (instance.basePosY ?? 0);
+        } else {
+          instance.modelRoot.rotation.x = -ease * (Math.PI / 2);
+          instance.modelRoot.position.y = (instance.basePosY ?? 0) + ease * 0.22;
+        }
+      }
+
+      const idleClip = findBestClip(instance.actions, isCrawl ? 'walk' : 'idle');
       if (idleClip) {
         if (instance._activeAction !== idleClip || instance._activeState !== 'death') {
           instance._activeAction?.fadeOut(0.1);
@@ -60,7 +123,7 @@ export function updateCharacterAnimation(instance, {
         idleClip.paused = true;
         idleClip.time = 0.08;
       }
-      instance.mixer.update(0);
+      instance.mixer.update(0.001);
       return;
     }
 
@@ -131,7 +194,7 @@ export function updateCharacterAnimation(instance, {
     }
 
     if ((state === 'idle' || state === 'crouch') && !hasIdleClip && keys.length > 0) {
-      const action = instance._activeAction || instance.actions[keys[0]];
+      const action = findBestClip(instance.actions, 'walk') || instance._activeAction || instance.actions[keys[0]];
       if (action) {
         if (!action.isRunning()) action.play();
         action.paused = true;
@@ -320,6 +383,7 @@ function findBestClip(actions, state) {
     attack: ['attack', 'golpe', 'hit', 'slash', 'skill', 'run'],
     skill: ['skill', 'attack'],
     combatIdle: ['combatidle', 'idle_pelea', 'idle'],
+    lookAround: ['lookingaround', 'combatidle', 'idle'],
     hit: ['hit', 'recibir_golpe', 'idle'],
     sleeping: ['sleep', 'lie', 'down', 'idle'],
     throw: ['throw', 'launch_rock', 'launch'],
@@ -332,7 +396,8 @@ function findBestClip(actions, state) {
     sitAlbeiro: ['sitalbeiro', 'sitting', 'idle'],
     sit: ['sit', 'sitting', 'idle'],
     bark: ['bark', 'ladrar', 'idle'],
-    carryRun: ['carryrun', 'run_carry', 'carry'],
+    carry: ['carry', 'carryrun', 'run_carry'],
+    carryRun: ['carry', 'carryrun', 'run_carry'],
     carryRunBack: ['carryrun', 'run_carry', 'carry'],
     carryIdle: ['carryrun', 'run_carry', 'carry'],
     death: ['death', 'die'],

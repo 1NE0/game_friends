@@ -38,6 +38,7 @@ $MimeTypes = @{
     ".svg"  = "image/svg+xml"
     ".wav"  = "audio/wav"
     ".mp3"  = "audio/mpeg"
+    ".mpeg" = "audio/mpeg"
     ".ogg"  = "audio/ogg"
 }
 

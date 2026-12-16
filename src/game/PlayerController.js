@@ -60,6 +60,7 @@ export class PlayerController {
     this.scene = scene;
     this.camera = camera;
     this.world = world;
+    this.mouseSensitivity = 1.0;
 
     this.instance = modelRegistry.spawn('player');
     this.group = this.instance.group;
@@ -83,6 +84,8 @@ export class PlayerController {
     this.rocks = 2;
     this.maxRocks = 5;
     this.bandages = 2;
+    this.cloth = 0;
+    this.alcohol = 0;
     this.hasFlashlight = true;
     this.hasShotgun = true;
     this.shotgunMag = 1;
@@ -91,6 +94,14 @@ export class PlayerController {
     this.shotgunCooldown = 0;
     this.shotgunShootTimer = 0;
     this.shotgunReloadTimer = 0;
+    this.hasVsk = false;
+    this.vskMag = 30;
+    this.vskMagSize = 30;
+    this.vskReserve = 0;
+    this.vskCooldown = 0;
+    this.vskShootTimer = 0;
+    this.vskReloadTimer = 0;
+    this.vskActiveClipKey = null;
     this.hotbar = [null, null, null, null, null];
     this.backpack = new Array(10).fill(null);
     this.activeSlot = 0;
@@ -108,6 +119,13 @@ export class PlayerController {
       this.shotgunInst.group.position.set(0.03, -0.31, -0.36);
       this.shotgunInst.group.visible = false;
       this.camera.add(this.shotgunInst.group);
+    }
+    this.vskInst = modelRegistry.hasCustomModel('vskView') ? modelRegistry.spawn('vskView') : null;
+    if (this.vskInst) {
+      this.vskInst.group.position.set(0.06, -0.22, -0.28);
+      this.vskInst.group.rotation.set(0, 0, 0);
+      this.vskInst.group.visible = false;
+      this.camera.add(this.vskInst.group);
     }
     this.muzzleFlash = new THREE.PointLight(0xffb347, 0, 18, 1.5);
     this.muzzleFlash.position.set(0.03, -0.14, -0.85);
@@ -136,6 +154,7 @@ export class PlayerController {
     this.dogTimer = 0;
     this.humanInstance = this.instance;
     this.carryingFriend = false;
+    this.abductedBy = null;
     this.dead = false;
     this.exhausted = false;
     this.velocity = new THREE.Vector3();
@@ -200,9 +219,10 @@ export class PlayerController {
     });
 
     document.addEventListener('mousemove', (e) => {
+      const sens = this.mouseSensitivity || 1.0;
       if (document.pointerLockElement === document.body) {
-        this.yaw -= e.movementX * 0.0024;
-        this.pitch = THREE.MathUtils.clamp(this.pitch + e.movementY * 0.002, -0.45, 0.9);
+        this.yaw -= e.movementX * 0.0024 * sens;
+        this.pitch = THREE.MathUtils.clamp(this.pitch + e.movementY * 0.002 * sens, -0.45, 0.9);
         return;
       }
       if (!this.canRotateCamera?.()) {
@@ -220,8 +240,8 @@ export class PlayerController {
       this._lastMouseY = e.clientY;
       dx = THREE.MathUtils.clamp(dx, -45, 45);
       dy = THREE.MathUtils.clamp(dy, -45, 45);
-      this.yaw -= dx * 0.0032;
-      this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.0024, -0.45, 0.9);
+      this.yaw -= dx * 0.0032 * sens;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.0024 * sens, -0.45, 0.9);
     });
 
     window.addEventListener('wheel', (e) => {
@@ -303,6 +323,8 @@ export class PlayerController {
     this.stamina = 100;
     this.rocks = 2;
     this.bandages = 2;
+    this.cloth = 0;
+    this.alcohol = 0;
     this.hasFlashlight = true;
     this.hasShotgun = true;
     this.shotgunMag = 1;
@@ -310,6 +332,13 @@ export class PlayerController {
     this.shotgunCooldown = 0;
     this.shotgunShootTimer = 0;
     this.shotgunReloadTimer = 0;
+    this.hasVsk = false;
+    this.vskMag = 30;
+    this.vskReserve = 0;
+    this.vskCooldown = 0;
+    this.vskShootTimer = 0;
+    this.vskReloadTimer = 0;
+    this.vskActiveClipKey = null;
     this.hotbar = [null, null, null, null, null];
     this.backpack = new Array(10).fill(null);
     this.activeSlot = 0;
@@ -330,6 +359,7 @@ export class PlayerController {
     this.dogTimer = 0;
     this.humanInstance = this.instance;
     this.carryingFriend = false;
+    this.abductedBy = null;
     this.dead = false;
     this.exhausted = false;
     this.velocity.set(0, 0, 0);
@@ -375,6 +405,7 @@ export class PlayerController {
   triggerDeath() {
     this.dead = true;
     this.carryingFriend = false;
+    this.abductedBy = null;
     this.firstPerson = false;
     this.group.visible = true;
   }
@@ -396,6 +427,24 @@ export class PlayerController {
       this.updateCamera(dt);
       return;
     }
+
+    if (this.abductedBy && !this.abductedBy.dead && this.abductedBy.abductTarget === this) {
+      this.velocity.set(0, 0, 0);
+      this.carryingFriend = false;
+      this.crouching = false;
+      this.sprinting = false;
+      this.noiseLevel = 0.8;
+      this.noiseRadius = 12;
+      this.group.position.copy(this.position);
+      this.group.rotation.y = this.abductedBy.yaw + Math.PI;
+      this.currentAnimState = 'abducted';
+      updateCharacterAnimation(this.instance, { state: 'abducted', time: this.animTime, dt });
+      this.updateShotgunView(dt);
+      this.updateVskView(dt, false);
+      this.updateCamera(dt);
+      return;
+    }
+    this.abductedBy = null;
 
     // Dirección según cámara (yaw = 0 mira hacia -Z)
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -437,7 +486,8 @@ export class PlayerController {
     const accelAlpha = 1 - Math.exp(-(isMoving ? 13 : 16) * dt);
     this.velocity.lerp(targetVel, accelAlpha);
 
-    const hasGunOut = !this.isDog && this.hasShotgun && this.getEquippedItem() === 'shotgun';
+    const equipped = this.getEquippedItem();
+    const hasGunOut = !this.isDog && ((this.hasShotgun && equipped === 'shotgun') || (this.hasVsk && equipped === 'vsk'));
     const forwardInput = isMoving ? move.dot(forward) : 0;
     const forwardVel = this.velocity.dot(forward);
     const movingBackward = isMoving ? forwardInput < -0.1 : forwardVel < -0.35;
@@ -521,7 +571,7 @@ export class PlayerController {
     }
     else if (this.throwTimer > 0) animState = 'throw';
     else if (this.carryingFriend) animState = isMoving ? (movingBackward ? 'carryRunBack' : 'carryRun') : 'carryIdle';
-    else if (hasGunOut && this.shotgunShootTimer > 0) animState = 'gunplay';
+    else if (hasGunOut && (this.shotgunShootTimer > 0 || this.vskShootTimer > 0)) animState = 'gunplay';
     else if (hasGunOut) animState = isMoving ? (movingBackward ? 'runGunBack' : 'runGun') : 'gunIdle';
     else if (this.crouching) animState = isMoving ? (movingBackward ? 'crouchWalkBack' : 'crouchWalk') : 'crouch';
     else if (this.sprinting) animState = movingBackward ? 'runBack' : 'run';
@@ -536,6 +586,7 @@ export class PlayerController {
       }
     }
     this.updateShotgunView(dt);
+    this.updateVskView(dt, isMoving);
     this.updateCamera(dt);
   }
 
@@ -619,6 +670,99 @@ export class PlayerController {
       }
     }
     this.shotgunInst.mixer?.update(dt);
+  }
+
+  triggerVskAnim() {
+    this.vskCooldown = 0.115;
+    this.vskShootTimer = 0.14;
+    this.muzzleFlash.intensity = 20;
+    this.muzzleFlashMesh.visible = true;
+    this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI * 2;
+    this.muzzleFlashMesh.scale.setScalar(0.75 + Math.random() * 0.35);
+    const shootAct = this.vskInst?.actions.shoot;
+    if (this.vskInst?.mixer && shootAct) {
+      Object.entries(this.vskInst.actions).forEach(([k, act]) => {
+        if (k !== 'shoot') act.fadeOut(0.04);
+      });
+      shootAct.reset();
+      shootAct.timeScale = 1.4;
+      shootAct.setLoop(THREE.LoopOnce, 1);
+      shootAct.clampWhenFinished = true;
+      shootAct.play();
+      this.vskActiveClipKey = 'shoot';
+    }
+  }
+
+  triggerVskReload() {
+    if (!this.hasVsk || this.vskReloadTimer > 0) return false;
+    if (this.vskMag >= this.vskMagSize || this.vskReserve <= 0) return false;
+    const isEmpty = this.vskMag <= 0;
+    const reloadKey = isEmpty && this.vskInst?.actions.reloadfull ? 'reloadfull' : 'reload';
+    const reloadDur = isEmpty ? 1.85 : 1.45;
+    this.vskReloadTimer = reloadDur;
+    this.vskCooldown = reloadDur;
+    const reloadAct = this.vskInst?.actions[reloadKey];
+    if (this.vskInst?.mixer && reloadAct) {
+      const clipDur = Math.max(0.2, reloadAct.getClip().duration || reloadDur);
+      Object.entries(this.vskInst.actions).forEach(([k, act]) => {
+        if (k !== reloadKey) act.fadeOut(0.1);
+      });
+      reloadAct.reset();
+      reloadAct.timeScale = clipDur / reloadDur;
+      reloadAct.setLoop(THREE.LoopOnce, 1);
+      reloadAct.clampWhenFinished = true;
+      reloadAct.fadeIn(0.1).play();
+      this.vskActiveClipKey = reloadKey;
+    }
+    return true;
+  }
+
+  updateVskView(dt, isMoving) {
+    if (this.vskCooldown > 0) this.vskCooldown = Math.max(0, this.vskCooldown - dt);
+    if (this.vskShootTimer > 0) this.vskShootTimer = Math.max(0, this.vskShootTimer - dt);
+    if (this.vskReloadTimer > 0) {
+      this.vskReloadTimer = Math.max(0, this.vskReloadTimer - dt);
+      if (this.vskReloadTimer <= 0) {
+        const need = Math.min(this.vskMagSize - this.vskMag, this.vskReserve);
+        this.vskMag += need;
+        this.vskReserve -= need;
+        this.vskActiveClipKey = null;
+      }
+    }
+    if (!this.vskInst) return;
+
+    const show = !this.isDog && this.firstPerson && this.hasVsk && this.getEquippedItem() === 'vsk' && !this.carryingFriend && !this.dead;
+    this.vskInst.group.visible = show;
+    if (!show) return;
+
+    if (this.vskShootTimer <= 0 && this.vskReloadTimer <= 0) {
+      const locoKey = this.sprinting && isMoving ? 'sprint' : isMoving ? 'walk' : 'idle';
+      const targetAct = this.vskInst.actions[locoKey] || this.vskInst.actions.idle;
+      if (targetAct && (this.vskActiveClipKey !== locoKey || !targetAct.isRunning())) {
+        Object.entries(this.vskInst.actions).forEach(([k, act]) => {
+          if (k !== locoKey) act.fadeOut(0.14);
+        });
+        targetAct.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.14).play();
+        this.vskActiveClipKey = locoKey;
+      }
+    }
+    this.vskInst.mixer?.update(dt);
+    this.alignVskGunBones();
+  }
+
+  alignVskGunBones() {
+    const body = this.vskInst?.group?.getObjectByName('Body_051');
+    const mag = this.vskInst?.group?.getObjectByName('Mag_055');
+    if (!body) return;
+    const pivot = body.position.clone();
+    pivot.z -= 0.015;
+    const qFlip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    body.position.sub(pivot).applyQuaternion(qFlip).add(pivot);
+    body.quaternion.premultiply(qFlip);
+    if (mag) {
+      mag.position.sub(pivot).applyQuaternion(qFlip).add(pivot);
+      mag.quaternion.premultiply(qFlip);
+    }
   }
 
   updateCamera(dt) {

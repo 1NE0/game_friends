@@ -149,6 +149,14 @@ export const MODEL_CATALOG = {
     rotationY: 0,
     yOffset: 0,
   },
+  quadruped: {
+    url: '/models/monster_cuadruped/Running Crawl.fbx',
+    targetHeight: 1.95,
+    mixamoClips: 'quadruped',
+    scale: 1,
+    rotationY: 0,
+    yOffset: 0,
+  },
   car: {
     url: '/models/car/car.glb',
     targetHeight: 1.55,
@@ -167,9 +175,12 @@ export const MODEL_CATALOG = {
   crate: { url: '/models/props/crate.glb', targetHeight: 0.65, scale: 1, rotationY: 0, yOffset: 0 },
   passageArch: { url: '/models/props/passage_arch.glb', targetHeight: 3.8, scale: 1, rotationY: 0, yOffset: 0 },
   shotgunView: { url: '/models/brazo_escopeta.glb', targetHeight: 0.28, scale: 1, rotationY: Math.PI, yOffset: 0 },
+  vskView: { url: '/models/vsk_rifle.glb', targetHeight: 0.30, scale: 1, rotationY: 0, yOffset: 0 },
   shotgunPickup: { url: '/models/props/shotgun_pickup.glb', targetHeight: 0.32, scale: 1, rotationY: 0, yOffset: 0 },
   shotgunAlone: { url: '/models/shotgun_alone.glb', targetHeight: 0.22, scale: 1, rotationY: 0, yOffset: 0 },
   ammoShells: { url: '/models/props/ammo_shells.glb', targetHeight: 0.24, scale: 1, rotationY: 0, yOffset: 0 },
+  medkit: { url: '/models/props/simple_botiquin.glb', targetHeight: 0.28, scale: 1, rotationY: 0, yOffset: 0 },
+  gunBox: { url: '/models/props/box_guns.glb', targetHeight: 0.52, scale: 1, rotationY: 0, yOffset: 0 },
   carInterior: { url: '/models/props/car_interior.glb?v=3', scale: 1, rotationY: 0, yOffset: 0 },
   slumVillage: { url: '/models/slum_village.glb', scale: 1, rotationY: 0, yOffset: 0 },
 };
@@ -197,6 +208,11 @@ const EXTRA_MIXAMO_CLIPS = [
   { name: 'attack', url: '/models/animations/golpe_derecho_enemy.fbx', scope: 'enemy' },
   { name: 'combatidle', url: '/models/animations/idle_pelea_enemy.fbx', scope: 'enemy' },
   { name: 'hit', url: '/models/animations/recibir_golpe_enemy.fbx', scope: 'enemy' },
+  { name: 'lookingaround', url: '/models/animations/Looking Around.fbx', scope: 'enemy' },
+  { name: 'lookingaround', url: '/models/animations/Looking Around.fbx', scope: 'demon' },
+  { name: 'walk', url: '/models/monster_cuadruped/avanzar lento.fbx', scope: 'quadruped' },
+  { name: 'attack', url: '/models/monster_cuadruped/punch.fbx', scope: 'quadruped' },
+  { name: 'carry', url: '/models/monster_cuadruped/carry in hand.fbx', scope: 'quadruped' },
 ];
 
 function normalizeBoneName(name) {
@@ -435,11 +451,13 @@ class ModelRegistry {
     this.grassPatches = [];
     this.lowPolyTrees = [];
     this.lowPolyRocks = [];
+    this.woodenBoxes = [];
+    this.trashProps = [];
   }
 
   async preloadAll(onProgress) {
     const entries = Object.entries(MODEL_CATALOG);
-    const totalSteps = EXTRA_MIXAMO_CLIPS.length + entries.length + 1;
+    const totalSteps = EXTRA_MIXAMO_CLIPS.length + entries.length + 3;
     let completed = 0;
 
     const tick = (label) => {
@@ -454,6 +472,12 @@ class ModelRegistry {
         this.tryLoad(key, cfg).finally(() => tick(`Cargando modelo: ${key}`))
       ),
       this.loadLowPolyTreePack().finally(() => tick('Cargando bosque low-poly')),
+      this.loadGlbPropPack('/models/props/wooden_boxes.glb', 0.85, false)
+        .then((items) => { this.woodenBoxes = items; })
+        .finally(() => tick('Cargando cajas de madera')),
+      this.loadGlbPropPack('/models/props/objects_trash.glb', 0.26, false)
+        .then((items) => { this.trashProps = items; })
+        .finally(() => tick('Cargando objetos del entorno')),
     ]);
 
     // Si kidnappedFriend (Juancho) no trae clip nativo rápido de correr, retargetear el 'run' atlético de Sebas/Brayan
@@ -520,7 +544,7 @@ class ModelRegistry {
         const targetHeight = isRock ? 1.35 : 7.6;
 
         const offsetGroup = new THREE.Group();
-        offsetGroup.position.set(-cCenter.x, -cBox.min.y - (isRock ? 0.02 : 0.04), -cCenter.z);
+        offsetGroup.position.set(-cCenter.x, -cBox.min.y - 0.02, -cCenter.z);
         offsetGroup.add(worldClone);
 
         const finalGroup = new THREE.Group();
@@ -594,14 +618,15 @@ class ModelRegistry {
       let root = gltf.scene;
       root.updateMatrixWorld(true);
 
-      // Si hay un grupo contenedor único con varios hijos, extraer cada variante individual
+      // Si hay un grupo contenedor único (ej. Sketchfab_model -> RootNode), descender hasta hallar las variantes
       let candidates = root.children;
-      while (candidates.length === 1 && !candidates[0].isMesh && candidates[0].children.length > 1) {
+      while (candidates.length === 1 && !candidates[0].isMesh && candidates[0].children.length >= 1) {
         candidates = candidates[0].children;
       }
 
       const items = [];
       for (const node of candidates) {
+        if (items.length >= 8) break;
         const box = new THREE.Box3().setFromObject(node);
         if (box.isEmpty()) continue;
         const size = new THREE.Vector3();
@@ -629,7 +654,7 @@ class ModelRegistry {
         cBox.getCenter(cCenter);
 
         const offsetGroup = new THREE.Group();
-        offsetGroup.position.set(-cCenter.x, -cBox.min.y - (isRock ? 0.02 : 0.04), -cCenter.z);
+        offsetGroup.position.set(-cCenter.x, -cBox.min.y - 0.02, -cCenter.z);
         offsetGroup.add(worldClone);
 
         const finalGroup = new THREE.Group();
@@ -793,11 +818,12 @@ class ModelRegistry {
 
       const customMat = cfg.textures ? await this.loadPbrMaterial(cfg.textures) : null;
 
+      const isViewModel = key === 'shotgunView' || key === 'vskView';
       rootScene.traverse((obj) => {
         if (obj.isMesh) {
-          obj.castShadow = key !== 'shotgunView';
+          obj.castShadow = !isViewModel;
           obj.receiveShadow = true;
-          if (key === 'shotgunView') {
+          if (isViewModel) {
             obj.frustumCulled = false;
           }
           if (key === 'hut' && obj.geometry) {
@@ -812,6 +838,46 @@ class ModelRegistry {
           const clean = (clip.name || '').split('|').pop().toLowerCase();
           if (clean) clip.name = clean;
         });
+      }
+
+      if (key === 'vskView' && animations.length > 0) {
+        animations.forEach((clip) => {
+          const clean = (clip.name || '').split('|').pop().toLowerCase();
+          if (clean === 'vsk_idle') clip.name = 'idle';
+          else if (clean === 'vsk_walk') clip.name = 'walk';
+          else if (clean === 'vsk_run') clip.name = 'run';
+          else if (clean === 'vsk_sprint') clip.name = 'sprint';
+          else if (clean === 'vsk_fire') clip.name = 'shoot';
+          else if (clean === 'vsk_reloadnotfull') clip.name = 'reload';
+          else if (clean === 'vsk_reloadfull') clip.name = 'reloadfull';
+          else if (clean) clip.name = clean;
+        });
+      }
+
+      if (key === 'quadruped') {
+        let embeddedMap = null;
+        rootScene.traverse((obj) => {
+          if (!obj.isMesh) return;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m?.name === 'Material.001' && m.map) {
+              embeddedMap = m.map;
+            }
+          }
+        });
+        if (embeddedMap) {
+          rootScene.traverse((obj) => {
+            if (!obj.isMesh) return;
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (!m) continue;
+              if (m.name === 'SCP096.jpg' || (m.map && m.name !== 'Material.001' && m.name !== 'SCP096EYES.jpg')) {
+                m.map = embeddedMap;
+                m.needsUpdate = true;
+              }
+            }
+          });
+        }
       }
 
       if (key === 'shotgunView' && animations.length > 0) {
@@ -842,6 +908,10 @@ class ModelRegistry {
         if (cfg.mixamoClips === 'demon') {
           // Usar las animaciones demoniacas dedicadas en lugar del clip genérico embebido
           animations = [];
+        } else if (cfg.mixamoClips === 'quadruped') {
+          animations.forEach((clip, idx) => {
+            clip.name = idx === 0 ? 'run' : `anim_${idx}`;
+          });
         } else {
           animations.forEach((clip, idx) => {
             const lower = (clip.name || '').toLowerCase();
@@ -855,15 +925,29 @@ class ModelRegistry {
           });
         }
 
-        const roleScope = cfg.mixamoClips === 'enemy' ? 'enemy' : cfg.mixamoClips === 'demon' ? 'demon' : 'friend';
+        const roleScope =
+          cfg.mixamoClips === 'enemy'
+            ? 'enemy'
+            : cfg.mixamoClips === 'demon'
+              ? 'demon'
+              : cfg.mixamoClips === 'quadruped'
+                ? 'quadruped'
+                : 'friend';
         const existingNames = new Set(animations.map((a) => a.name.toLowerCase()));
         for (const extra of this.extraClipSources) {
-          if (roleScope === 'demon') {
-            if (extra.scope !== 'demon') continue;
+          if (roleScope === 'demon' || roleScope === 'quadruped') {
+            if (extra.scope !== roleScope) continue;
           } else if (extra.scope !== 'all' && extra.scope !== roleScope) {
             continue;
           }
           if (existingNames.has(extra.name)) continue;
+          if (roleScope === 'quadruped') {
+            const directClip = extra.clip.clone();
+            directClip.name = extra.name;
+            animations.push(directClip);
+            existingNames.add(extra.name);
+            continue;
+          }
           const retargeted = retargetMixamoClip(extra.root, extra.clip, extra.name, rootScene);
           if (retargeted && retargeted.tracks.length > 0) {
             animations.push(retargeted);

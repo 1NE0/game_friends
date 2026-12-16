@@ -37,9 +37,31 @@ export class HUDManager {
 
     this.minimapCanvas = document.getElementById('minimap');
     this.minimapCtx = this.minimapCanvas.getContext('2d');
+    this.phoneDevice = document.getElementById('phone-device');
+    this.phoneZone = document.getElementById('phone-zone');
+    this.phoneTime = document.getElementById('phone-time');
+    this.phoneOpen = false;
+    this.lastMinimapArgs = null;
     this.exploredCells = new Set();
     this.toastTimer = 0;
     this.minimapTimer = 0;
+  }
+
+  setPhoneOpen(open) {
+    const next = Boolean(open);
+    if (this.phoneOpen === next) return;
+    this.phoneOpen = next;
+    this.phoneDevice?.classList.toggle('open', next);
+    if (next) {
+      if (this.phoneTime) {
+        const now = new Date();
+        this.phoneTime.textContent = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      }
+      this.minimapTimer = 0;
+      if (this.lastMinimapArgs) {
+        this.drawMinimap(this.lastMinimapArgs);
+      }
+    }
   }
 
   resetFog() {
@@ -50,6 +72,7 @@ export class HUDManager {
   setPlayingVisible(visible) {
     this.hud.classList.toggle('hidden', !visible);
     this.crosshair.classList.toggle('hidden', !visible);
+    if (!visible) this.setPhoneOpen(false);
   }
 
   showToast(message, duration = 4.5) {
@@ -174,10 +197,14 @@ export class HUDManager {
     const cz = Math.round(player.position.z / 10) * 10;
     this.exploredCells.add(`${cx},${cz}`);
 
-    this.minimapTimer -= dt;
-    if (this.minimapTimer <= 0) {
-      this.minimapTimer = 0.085;
-      this.drawMinimap({ player, enemies, friend, world });
+    this.lastMinimapArgs = { player, enemies, friend, world };
+    if (this.phoneOpen) {
+      if (this.phoneZone) this.phoneZone.textContent = this.zoneName?.textContent || '';
+      this.minimapTimer -= dt;
+      if (this.minimapTimer <= 0) {
+        this.minimapTimer = 0.085;
+        this.drawMinimap(this.lastMinimapArgs);
+      }
     }
   }
 
@@ -295,8 +322,12 @@ export class HUDManager {
     if (key === 'rocks') return player.rocks > 0;
     if (key === 'meds') return medsCollected > 0;
     if (key === 'bandages') return player.bandages > 0;
+    if (key === 'cloth') return player.cloth > 0;
+    if (key === 'alcohol') return player.alcohol > 0;
     if (key === 'shotgun') return Boolean(player.hasShotgun);
     if (key === 'shells') return player.shotgunReserve > 0;
+    if (key === 'vsk') return Boolean(player.hasVsk);
+    if (key === 'vskAmmo') return player.vskReserve > 0;
     return false;
   }
 
@@ -318,6 +349,12 @@ export class HUDManager {
     if (key === 'bandages') {
       return { icon: '🩹', name: 'Venda', badge: `x${player.bandages}` };
     }
+    if (key === 'cloth') {
+      return { icon: '🧻', name: 'Tela', badge: `x${player.cloth}` };
+    }
+    if (key === 'alcohol') {
+      return { icon: '🧪', name: 'Alcohol', badge: `x${player.alcohol}` };
+    }
     if (key === 'shotgun') {
       return {
         icon: '🔫',
@@ -327,6 +364,16 @@ export class HUDManager {
     }
     if (key === 'shells') {
       return { icon: '🧨', name: 'Cartuchos', badge: `x${player.shotgunReserve}` };
+    }
+    if (key === 'vsk') {
+      return {
+        icon: '🎯',
+        name: 'Rifle VSK',
+        badge: `${player.vskMag}/${player.vskMagSize}`,
+      };
+    }
+    if (key === 'vskAmmo') {
+      return { icon: '🔋', name: 'Balas VSK', badge: `x${player.vskReserve}` };
     }
     return null;
   }
@@ -363,7 +410,7 @@ export class HUDManager {
     }
 
     // Sincronizar mochila: quitar ítems en 0 y colocar ítems nuevos en el primer slot vacío
-    const candidateKeys = ['flashlight', 'rocks', 'meds', 'bandages', 'shotgun', 'shells'];
+    const candidateKeys = ['flashlight', 'rocks', 'meds', 'bandages', 'cloth', 'alcohol', 'shotgun', 'shells', 'vsk', 'vskAmmo'];
     for (let i = 0; i < player.backpack.length; i++) {
       const k = player.backpack[i];
       if (k && !this.hasItem(k, ctx)) player.backpack[i] = null;
@@ -375,6 +422,17 @@ export class HUDManager {
       }
     }
 
+    const craftStatus = document.getElementById('craft-status');
+    const craftBtn = document.getElementById('btn-craft-bandage');
+    if (craftStatus) {
+      craftStatus.textContent = `Tela: ${player.cloth}/1 · Alcohol: ${player.alcohol}/1 · Vendas: ${player.bandages}`;
+    }
+    if (craftBtn) {
+      const canCraft = player.cloth >= 1 && player.alcohol >= 1;
+      craftBtn.disabled = !canCraft;
+      craftBtn.textContent = canCraft ? 'CONSTRUIR VENDA (+1)' : 'FALTAN MATERIALES';
+    }
+
     this.backpackGrid.innerHTML = '';
     for (let i = 0; i < 10; i++) {
       const key = player.backpack[i];
@@ -383,7 +441,7 @@ export class HUDManager {
       cell.className = `bp-slot ${meta ? 'filled' : 'empty'}`;
 
       if (meta) {
-        const draggable = key !== 'shells';
+        const draggable = key !== 'shells' && key !== 'vskAmmo' && key !== 'cloth' && key !== 'alcohol';
         cell.draggable = draggable;
         if (!draggable) cell.style.cursor = 'default';
         cell.innerHTML = `<span class="slot-icon">${meta.icon}</span><span class="slot-name">${meta.name}</span><span class="slot-count ${meta.badgeClass ?? ''}">${meta.badge}</span>`;

@@ -23,6 +23,7 @@ export class CompanionAgent {
     this.mode = 'WAIT'; // 'WAIT' | 'FOLLOW'
     this.alive = true;
     this.beingCarried = false;
+    this.abductedBy = null;
     this.health = 100;
     this.invulnTimer = 0;
     this.noiseRadius = 0;
@@ -78,6 +79,7 @@ export class CompanionAgent {
     this.mode = 'WAIT';
     this.alive = true;
     this.beingCarried = false;
+    this.abductedBy = null;
     this.health = 100;
     this.invulnTimer = 0;
     this.noiseRadius = 0;
@@ -246,6 +248,28 @@ export class CompanionAgent {
       this.currentAnimState = 'death';
       updateCharacterAnimation(this.instance, { state: 'death', time: this.animTime, dt });
       return;
+    }
+
+    if (this.abductedBy) {
+      if (this.abductedBy.dead || this.abductedBy.abductTarget !== this) {
+        this.abductedBy = null;
+      } else {
+        this.sprinting = false;
+        this.crouching = false;
+        this.noiseRadius = 8;
+        this.flashlight.position.set(this.position.x, this.position.y + 1.15, this.position.z);
+        this.flashlightTarget.position.set(
+          this.position.x + Math.sin(this.yaw) * 8,
+          this.position.y + 0.8,
+          this.position.z + Math.cos(this.yaw) * 8
+        );
+        this.group.position.copy(this.position);
+        this.group.rotation.y = this.abductedBy.yaw + Math.PI;
+        if (this.gunMesh) this.gunMesh.visible = false;
+        this.currentAnimState = 'abducted';
+        updateCharacterAnimation(this.instance, { state: 'abducted', time: this.animTime, dt });
+        return;
+      }
     }
 
     if (this.mode === 'WAIT') {

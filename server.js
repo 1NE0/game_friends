@@ -23,11 +23,13 @@ const MIME_TYPES = {
   '.ogg': 'audio/ogg',
   '.wav': 'audio/wav',
   '.mp3': 'audio/mpeg',
+  '.mpeg': 'audio/mpeg',
   '.woff2': 'font/woff2',
 };
 
 const CHARACTERS = ['Sebas', 'Brayan', 'Wiliam', 'Albeiro'];
-const rooms = new Map(); // code -> { code, hostId, started, peers: Map<id, { id, name, character, ws }> }
+const rooms = new Map(); // code -> { code, hostId, started, isPublic, peers: Map<id, { id, name, character, socket }> }
+const connectedPeers = new Map(); // id -> peerState
 
 function generateRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -122,6 +124,7 @@ function serializeRoom(room) {
     code: room.code,
     hostId: room.hostId,
     started: room.started,
+    isPublic: room.isPublic !== false,
     mapId: room.mapId || 'rescue',
     mazeSeed: room.mazeSeed || 12345,
     players: Array.from(room.peers.values()).map((p) => ({
@@ -131,6 +134,32 @@ function serializeRoom(room) {
       isHost: p.id === room.hostId,
     })),
   };
+}
+
+function getRoomsListPayload() {
+  const list = [];
+  for (const room of rooms.values()) {
+    if (room.isPublic === false) continue;
+    const hostPeer = room.peers.get(room.hostId);
+    list.push({
+      code: room.code,
+      hostName: hostPeer?.name || 'Anfitrión',
+      mapId: room.mapId || 'rescue',
+      playerCount: room.peers.size,
+      maxPlayers: 4,
+      started: Boolean(room.started),
+    });
+  }
+  return list;
+}
+
+function broadcastRoomsList() {
+  const payload = JSON.stringify({ type: 'rooms_list', rooms: getRoomsListPayload() });
+  for (const peer of connectedPeers.values()) {
+    if (!peer.roomCode) {
+      sendWsFrame(peer.socket, payload);
+    }
+  }
 }
 
 function broadcastRoom(room, payload, excludeId = null) {
@@ -155,6 +184,7 @@ function leaveRoom(peerState) {
   room.peers.delete(peerState.id);
   if (room.peers.size === 0) {
     rooms.delete(room.code);
+    broadcastRoomsList();
     return;
   }
   if (room.hostId === peerState.id) {
@@ -162,6 +192,7 @@ function leaveRoom(peerState) {
     room.hostId = nextHost.id;
   }
   broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
+  broadcastRoomsList();
 }
 
 const server = http.createServer((req, res) => {
@@ -169,6 +200,11 @@ const server = http.createServer((req, res) => {
   if (urlPath === '/health') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('ok');
+    return;
+  }
+  if (urlPath === '/api/rooms') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+    res.end(JSON.stringify({ rooms: getRoomsListPayload() }));
     return;
   }
 
@@ -248,6 +284,7 @@ server.on('upgrade', (req, socket) => {
     roomCode: null,
     socket,
   };
+  connectedPeers.set(peerState.id, peerState);
 
   sendWsFrame(socket, { type: 'welcome', id: peerState.id });
 
@@ -263,7 +300,9 @@ server.on('upgrade', (req, socket) => {
         } catch {
           return;
         }
-        if (msg.type === 'create_room') {
+        if (msg.type === 'list_rooms') {
+          sendWsFrame(socket, { type: 'rooms_list', rooms: getRoomsListPayload() });
+        } else if (msg.type === 'create_room') {
           leaveRoom(peerState);
           const code = generateRoomCode();
           peerState.name = String(msg.name || 'Anfitrión').slice(0, 18);
@@ -273,6 +312,7 @@ server.on('upgrade', (req, socket) => {
             code,
             hostId: peerState.id,
             started: false,
+            isPublic: msg.isPublic !== false,
             mapId: ['maze', 'slum'].includes(msg.mapId) ? msg.mapId : 'rescue',
             mazeSeed: Math.floor(Math.random() * 999999) + 1,
             peers: new Map(),
@@ -280,6 +320,7 @@ server.on('upgrade', (req, socket) => {
           room.peers.set(peerState.id, peerState);
           rooms.set(code, room);
           sendWsFrame(socket, { type: 'room_joined', room: serializeRoom(room), selfId: peerState.id });
+          broadcastRoomsList();
         } else if (msg.type === 'join_room') {
           const code = String(msg.code || '').trim().toUpperCase();
           const room = rooms.get(code);
@@ -308,6 +349,7 @@ server.on('upgrade', (req, socket) => {
           const roomData = serializeRoom(room);
           sendWsFrame(socket, { type: 'room_joined', room: roomData, selfId: peerState.id });
           broadcastRoom(room, { type: 'room_update', room: roomData }, peerState.id);
+          broadcastRoomsList();
         } else if (msg.type === 'select_character') {
           const room = rooms.get(peerState.roomCode);
           if (!room || room.started) return;
@@ -327,11 +369,13 @@ server.on('upgrade', (req, socket) => {
             room.mazeSeed = Math.floor(Math.random() * 999999) + 1;
           }
           broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
+          broadcastRoomsList();
         } else if (msg.type === 'start_game') {
           const room = rooms.get(peerState.roomCode);
           if (!room || room.hostId !== peerState.id) return;
           room.started = true;
           broadcastRoom(room, { type: 'game_started', room: serializeRoom(room) });
+          broadcastRoomsList();
         } else if (msg.type === 'leave_room') {
           leaveRoom(peerState);
         } else if (msg.type === 'relay' && peerState.roomCode) {
@@ -345,13 +389,22 @@ server.on('upgrade', (req, socket) => {
           }, peerState.id);
         }
       },
-      () => leaveRoom(peerState),
+      () => {
+        connectedPeers.delete(peerState.id);
+        leaveRoom(peerState);
+      },
       socket
     );
   });
 
-  socket.on('close', () => leaveRoom(peerState));
-  socket.on('error', () => leaveRoom(peerState));
+  socket.on('close', () => {
+    connectedPeers.delete(peerState.id);
+    leaveRoom(peerState);
+  });
+  socket.on('error', () => {
+    connectedPeers.delete(peerState.id);
+    leaveRoom(peerState);
+  });
 });
 
 server.listen(PORT, '0.0.0.0', () => {

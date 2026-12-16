@@ -27,6 +27,9 @@ const VOICE_CLIPS = {
   b_donde_juancho: '/audio/brayan/b_donde_juancho.ogg',
   b_ahgg: '/audio/brayan/b_ahgg.ogg',
   b_intro: '/audio/brayan/b_intro.ogg',
+  j_estoy_aqui: '/audio/juancho/j_estoy_aqui.ogg',
+  j_muchachos: '/audio/juancho/j_muchachos.ogg',
+  j_no_puedo_correr: '/audio/juancho/j_no_puedo_correr.ogg',
 };
 
 const SFX_CLIPS = {
@@ -39,6 +42,14 @@ const SFX_CLIPS = {
   demon_growl_2: '/audio/sfx/demon_growl_2.wav',
   demon_distant: '/audio/sfx/demon_distant.wav',
   demon_giant_roar: '/audio/sfx/demon_giant_roar.wav',
+  d_ciego_sebas: '/audio/demon_voices/d_ciego_sebas.mpeg',
+  d_negro_brayan: '/audio/demon_voices/d_negro_brayan.mpeg',
+  d_detras_brayan: '/audio/demon_voices/d_detras_brayan.mpeg',
+  d_william_adicto: '/audio/demon_voices/d_william_adicto.mpeg',
+  d_otaku: '/audio/demon_voices/d_otaku.mpeg',
+  d_impotente: '/audio/demon_voices/d_impotente.mpeg',
+  d_devorador: '/audio/demon_voices/d_devorador.mpeg',
+  d_trabajar: '/audio/demon_voices/d_trabajar.mpeg',
   human_hit: '/audio/sfx/human_hit.wav',
   diana_hit: '/audio/sfx/diana_hit.wav',
   rescue_action: '/audio/sfx/rescue_action.mp3',
@@ -74,15 +85,46 @@ class SoundSystem {
     this.audioBuffers = new Map();
     this.pendingDecodes = new Map();
     this.activeSpeaker = null;
+    this.listenerPos = null;
+    this.channelLocks = new Map();
+    this.channelCooldowns = new Map();
+    this.lastDemonClipKey = null;
+    this.masterVolume = 0.85;
+    this.voiceVolume = 0.9;
+    this.masterGain = null;
+  }
+
+  setMasterVolume(vol) {
+    this.masterVolume = Math.max(0, Math.min(1, Number(vol) || 0));
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.02);
+    }
+    if (this.ambienceAudio) this.ambienceAudio.volume = 0.24 * this.masterVolume;
+    if (this.dramaAudio) this.dramaAudio.volume = 0.22 * this.masterVolume;
+    if (this.introMysteryAudio) this.introMysteryAudio.volume = 0.34 * this.masterVolume;
+    if (this.introEngineAudio) this.introEngineAudio.volume = 0.14 * this.masterVolume;
+  }
+
+  setVoiceVolume(vol) {
+    this.voiceVolume = Math.max(0, Math.min(1, Number(vol) || 0));
+  }
+
+  getOutputNode() {
+    if (!this.ctx) return null;
+    return this.masterGain || this.ctx.destination;
   }
 
   getSpeakerForKey(key) {
     if (key.startsWith('a_')) return 'Albeiro';
     if (key.startsWith('b_')) return 'Brayan';
+    if (key.startsWith('j_')) return 'Juancho';
     return 'Wiliam';
   }
 
   updateListener(pos, yaw) {
+    if (pos) {
+      this.listenerPos = { x: pos.x, y: pos.y ?? 0, z: pos.z };
+    }
     const ctx = this.ctx;
     if (!ctx || !ctx.listener) return;
     const listener = ctx.listener;
@@ -125,13 +167,55 @@ class SoundSystem {
     return this.pendingDecodes.get(url);
   }
 
-  playSpatialUrl(url, pos, { volume = 0.85, refDistance = 5, maxDistance = 42, onEnded = null } = {}) {
+  isChannelAvailable(channel) {
+    if (!channel) return true;
+    if (this.channelLocks.get(channel)) return false;
+    const now = performance.now() / 1000;
+    return now >= (this.channelCooldowns.get(channel) ?? 0);
+  }
+
+  playSpatialUrl(
+    url,
+    pos,
+    {
+      volume = 0.85,
+      refDistance = 4,
+      maxDistance = 36,
+      channel = null,
+      channelCooldownSec = 0,
+      onEnded = null,
+    } = {}
+  ) {
     if (this.muted || !pos) return false;
+    if (this.listenerPos) {
+      const dist = Math.hypot(pos.x - this.listenerPos.x, pos.z - this.listenerPos.z);
+      if (dist > maxDistance) return false;
+    }
+    if (!this.isChannelAvailable(channel)) return false;
+
     const ctx = this.ensureContext();
     if (!ctx) return false;
+
+    let released = false;
+    const releaseChannel = () => {
+      if (released) return;
+      released = true;
+      if (channel) {
+        this.channelLocks.set(channel, false);
+        if (channelCooldownSec > 0) {
+          this.channelCooldowns.set(channel, performance.now() / 1000 + channelCooldownSec);
+        }
+      }
+      onEnded?.();
+    };
+
+    if (channel) {
+      this.channelLocks.set(channel, true);
+    }
+
     this.getDecodedBuffer(url).then((buf) => {
       if (!buf || this.muted) {
-        onEnded?.();
+        releaseChannel();
         return;
       }
       const src = ctx.createBufferSource();
@@ -139,10 +223,10 @@ class SoundSystem {
 
       const panner = ctx.createPanner();
       panner.panningModel = 'HRTF';
-      panner.distanceModel = 'inverse';
+      panner.distanceModel = 'linear';
       panner.refDistance = refDistance;
       panner.maxDistance = maxDistance;
-      panner.rolloffFactor = 1.25;
+      panner.rolloffFactor = 1.0;
       if (panner.positionX) {
         panner.positionX.setValueAtTime(pos.x, ctx.currentTime);
         panner.positionY.setValueAtTime((pos.y ?? 0) + 1.3, ctx.currentTime);
@@ -156,8 +240,13 @@ class SoundSystem {
 
       src.connect(panner);
       panner.connect(gain);
-      gain.connect(ctx.destination);
-      if (onEnded) src.onended = onEnded;
+      gain.connect(this.getOutputNode());
+      const safetyMs = Math.ceil((buf.duration + 0.6) * 1000);
+      const timerId = setTimeout(releaseChannel, safetyMs);
+      src.onended = () => {
+        clearTimeout(timerId);
+        releaseChannel();
+      };
       src.start();
     });
     return true;
@@ -194,7 +283,7 @@ class SoundSystem {
     }
 
     const inst = base.cloneNode();
-    inst.volume = Math.max(0.05, Math.min(1, volume));
+    inst.volume = Math.max(0, Math.min(1, volume * this.masterVolume));
     inst.play().catch(() => {});
     return true;
   }
@@ -206,8 +295,8 @@ class SoundSystem {
       if (!this.ambienceAudio) {
         this.ambienceAudio = base.cloneNode();
         this.ambienceAudio.loop = true;
-        this.ambienceAudio.volume = 0.24;
       }
+      this.ambienceAudio.volume = 0.24 * this.masterVolume;
       this.ambienceAudio.play().catch(() => {});
     }
     const dramaBase = this.preloadedSfx.get('drama_music');
@@ -215,14 +304,15 @@ class SoundSystem {
       if (!this.dramaAudio) {
         this.dramaAudio = dramaBase.cloneNode();
         this.dramaAudio.loop = true;
-        this.dramaAudio.volume = 0.22;
       }
+      this.dramaAudio.volume = 0.22 * this.masterVolume;
       this.dramaAudio.play().catch(() => {});
     }
   }
 
   playVoice(key, cooldownSec = 3, volume = 0.9, pos = null) {
     if (this.muted) return false;
+    if (this.activeSpeaker || !this.isChannelAvailable('voice')) return false;
     const audio = this.preloadedVoices.get(key);
     if (!audio) return false;
 
@@ -230,19 +320,27 @@ class SoundSystem {
     const last = this.voiceCooldowns.get(key) ?? -999;
     if (now - last < cooldownSec) return false;
 
-    this.voiceCooldowns.set(key, now);
     const speaker = this.getSpeakerForKey(key);
-    this.activeSpeaker = speaker;
+    const effectiveVol = Math.max(0, Math.min(1.3, volume * this.voiceVolume));
     if (pos && VOICE_CLIPS[key]) {
-      return this.playSpatialUrl(VOICE_CLIPS[key], pos, {
-        volume,
-        refDistance: 4,
-        maxDistance: 22,
+      const maxDistance = key.startsWith('j_') ? 26 : 20;
+      const started = this.playSpatialUrl(VOICE_CLIPS[key], pos, {
+        volume: effectiveVol,
+        refDistance: 3.5,
+        maxDistance,
+        channel: 'voice',
+        channelCooldownSec: 2.2,
         onEnded: () => {
           if (this.activeSpeaker === speaker) this.activeSpeaker = null;
         },
       });
+      if (!started) return false;
+      this.voiceCooldowns.set(key, now);
+      this.activeSpeaker = speaker;
+      return true;
     }
+    this.voiceCooldowns.set(key, now);
+    this.activeSpeaker = speaker;
     if (this.currentVoice && this.currentVoice !== audio) {
       try {
         this.currentVoice.pause();
@@ -250,7 +348,7 @@ class SoundSystem {
       } catch {}
     }
     audio.currentTime = 0;
-    audio.volume = Math.max(0.1, Math.min(1, volume));
+    audio.volume = Math.max(0, Math.min(1, volume * this.voiceVolume * this.masterVolume));
     this.currentVoice = audio;
     audio.onended = () => {
       if (this.activeSpeaker === speaker) this.activeSpeaker = null;
@@ -265,7 +363,12 @@ class SoundSystem {
     if (this.muted) return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) this.ctx = new AudioCtx();
+      if (AudioCtx) {
+        this.ctx = new AudioCtx();
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = this.masterVolume;
+        this.masterGain.connect(this.ctx.destination);
+      }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -291,7 +394,7 @@ class SoundSystem {
     amp.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
     osc.connect(amp);
-    amp.connect(ctx.destination);
+    amp.connect(this.getOutputNode());
     osc.start(now);
     osc.stop(now + duration);
   }
@@ -367,7 +470,7 @@ class SoundSystem {
       src.connect(bass);
       bass.connect(gain);
       gain.connect(comp);
-      comp.connect(ctx.destination);
+      comp.connect(this.getOutputNode());
       src.start(now);
 
       // Golpe sub-grave adicional para darle pegada
@@ -383,10 +486,106 @@ class SoundSystem {
     this.playSfx('shotgun_reload', 0.8);
   }
 
+  playVskShot(worldPos = null) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const out = this.getOutputNode();
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
+
+    // Ruido seco de disparo automático con supresor
+    const bufLen = Math.floor(ctx.sampleRate * 0.085);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.26));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1150, now);
+    filter.Q.setValueAtTime(0.9, now);
+
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.45, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(dest);
+    noise.start(now);
+
+    const osc = ctx.createOscillator();
+    const oGain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(195, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.075);
+    oGain.gain.setValueAtTime(0.32, now);
+    oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.connect(oGain);
+    oGain.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.085);
+  }
+
+  playVskReload() {
+    this.playTone({ freq: 420, endFreq: 680, duration: 0.12, type: 'square', gain: 0.14 });
+    setTimeout(() => {
+      if (!this.muted) this.playTone({ freq: 560, endFreq: 310, duration: 0.1, type: 'triangle', gain: 0.16 });
+    }, 320);
+  }
+
   playDemonRoar(cooldownSec = 1.5, pos = null) {
+    if (!this.isChannelAvailable('demon_voice')) return false;
     const keys = ['demon_roar', 'demon_roar_2', 'demon_roar_3', 'demon_growl_2', 'demon_giant_roar'];
     const pick = keys[Math.floor(Math.random() * keys.length)];
-    this.playSfx(pick, 0.85, cooldownSec, pos);
+    return this.playSfx(pick, 0.85, cooldownSec, pos);
+  }
+
+  playDemonTaunt(kind, pos, { prob = 0.34, minInterval = 8.5, clipCooldown = 26, maxDistance = 26 } = {}) {
+    if (this.muted || !pos) return false;
+    if (!this.isChannelAvailable('demon_voice')) return false;
+    if (this.listenerPos) {
+      const dist = Math.hypot(pos.x - this.listenerPos.x, pos.z - this.listenerPos.z);
+      if (dist > maxDistance) return false;
+    }
+    if (Math.random() > prob) return false;
+
+    const pools = {
+      behind_brayan: ['d_detras_brayan'],
+      spot_sebas: ['d_ciego_sebas', 'd_otaku', 'd_impotente'],
+      spot_brayan: ['d_negro_brayan', 'd_otaku', 'd_impotente'],
+      spot_william: ['d_william_adicto', 'd_otaku', 'd_impotente'],
+      spot_any: ['d_otaku', 'd_impotente'],
+      burla: ['d_devorador', 'd_trabajar'],
+    };
+    const candidates = pools[kind] || pools.spot_any;
+    const now = performance.now() / 1000;
+    const available = candidates.filter((k) => {
+      const last = this.voiceCooldowns.get(k) ?? -999;
+      return now - last >= clipCooldown;
+    });
+    if (available.length === 0) return false;
+
+    const nonRepeat = available.length > 1 ? available.filter((k) => k !== this.lastDemonClipKey) : available;
+    const pick = nonRepeat[Math.floor(Math.random() * nonRepeat.length)];
+    const url = SFX_CLIPS[pick];
+    if (!url) return false;
+
+    const ok = this.playSpatialUrl(url, pos, {
+      volume: 0.95,
+      refDistance: 4,
+      maxDistance,
+      channel: 'demon_voice',
+      channelCooldownSec: minInterval,
+    });
+    if (ok) {
+      this.voiceCooldowns.set(pick, now);
+      this.lastDemonClipKey = pick;
+    }
+    return ok;
   }
 
   playEnemyHit({ isBoss = false, isTransformed = false, pos = null } = {}) {
@@ -497,7 +696,8 @@ class SoundSystem {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || ctx.destination : ctx.destination;
+    const out = this.getOutputNode();
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
 
     // Doble ladrido corto ("¡Guau, guau!")
     for (let i = 0; i < 2; i++) {
@@ -537,7 +737,8 @@ class SoundSystem {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || ctx.destination : ctx.destination;
+    const out = this.getOutputNode();
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -553,6 +754,56 @@ class SoundSystem {
     gain.connect(dest);
     osc.start(now);
     osc.stop(now + 0.44);
+  }
+
+  playQuadrupedStalk(worldPos = null) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const out = this.getOutputNode();
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
+
+    // Respiración gutural + chasquidos en la oscuridad
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(68, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.55);
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(340, now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.24, now + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.62);
+  }
+
+  playQuadrupedScreech(worldPos = null) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const out = this.getOutputNode();
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
+
+    // Chillido agudo + gruñido grave superpuesto al lanzarse o raptar
+    [0, 1].forEach((layer) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = layer === 0 ? 'sawtooth' : 'square';
+      osc.frequency.setValueAtTime(layer === 0 ? 540 : 140, now);
+      osc.frequency.exponentialRampToValueAtTime(layer === 0 ? 220 : 65, now + 0.52);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(layer === 0 ? 0.28 : 0.22, now + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.58);
+    });
   }
 }
 

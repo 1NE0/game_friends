@@ -178,9 +178,9 @@ export class CarIntroScene {
     if (this.root.parent === this.scene) this.scene.remove(this.root);
   }
 
-  onMouseMove(dx, dy) {
-    this.yaw -= dx * 0.0024;
-    this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.0018, -0.45, 0.55);
+  onMouseMove(dx, dy, sens = 1.0) {
+    this.yaw -= dx * 0.0024 * sens;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.0018 * sens, -0.45, 0.55);
   }
 
   update(dt) {

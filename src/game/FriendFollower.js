@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
+import { soundSystem } from '../core/SoundSystem.js';
 import { getTerrainHeight } from '../world/WorldBuilder.js';
 import { resolveCircleCollisions } from './PlayerController.js';
-import { updateCharacterAnimation } from './AnimationHelper.js';
+import { createSpeakingSprite, updateCharacterAnimation } from './AnimationHelper.js';
 import { createPathState, getNextPathWaypoint } from './Pathfinding.js';
 
 export class FriendFollower {
@@ -32,7 +33,11 @@ export class FriendFollower {
     this.invulnTimer = 0;
     this.beingCarried = false;
     this.animTime = 0;
+    this.voiceTimer = 4.0 + Math.random() * 5.0;
     this.pathState = createPathState();
+    this.speakSprite = createSpeakingSprite();
+    this.speakSprite.position.set(0, 2.15, 0);
+    this.group.add(this.speakSprite);
 
     this.reset();
   }
@@ -43,6 +48,7 @@ export class FriendFollower {
     this.alive = true;
     this.invulnTimer = 0;
     this.beingCarried = false;
+    this.voiceTimer = 4.0 + Math.random() * 5.0;
     this.pathState = createPathState();
     this.position.copy(this.homePos);
     this.group.position.copy(this.position);
@@ -54,6 +60,9 @@ export class FriendFollower {
     this.state = 'FOLLOWING';
     this.health = 100;
     this.alive = true;
+    this.voiceTimer = 10.0;
+    const key = Math.random() < 0.5 ? 'j_muchachos' : 'j_estoy_aqui';
+    soundSystem.playVoice(key, 4, 0.95, this.position);
   }
 
   takeDamage(amount) {
@@ -71,6 +80,15 @@ export class FriendFollower {
   update(dt, player) {
     this.animTime += dt;
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    if (this.voiceTimer > 0) this.voiceTimer = Math.max(0, this.voiceTimer - dt);
+    if (this.speakSprite) {
+      const speaking = this.alive && soundSystem.activeSpeaker === 'Juancho';
+      this.speakSprite.visible = speaking;
+      if (speaking) {
+        const pulse = 0.42 + Math.sin(this.animTime * 9) * 0.05;
+        this.speakSprite.scale.set(pulse, pulse, 1);
+      }
+    }
 
     if (!this.alive || this.state === 'DEAD') {
       this.currentAnimState = 'death';
@@ -83,6 +101,14 @@ export class FriendFollower {
       this.currentAnimState = 'sleeping';
       updateCharacterAnimation(this.instance, { state: 'sleeping', time: this.animTime, dt });
       this.group.position.copy(this.position);
+      const dToP = Math.hypot(player.position.x - this.position.x, player.position.z - this.position.z);
+      if (dToP < 24 && this.voiceTimer <= 0) {
+        this.voiceTimer = 13 + Math.random() * 10;
+        if (Math.random() < 0.65) {
+          const clip = Math.random() < 0.55 ? 'j_estoy_aqui' : 'j_muchachos';
+          soundSystem.playVoice(clip, 16, 0.95, this.position);
+        }
+      }
       return;
     }
 
@@ -134,5 +160,14 @@ export class FriendFollower {
     this.group.position.copy(this.position);
     this.currentAnimState = animState;
     updateCharacterAnimation(this.instance, { state: animState, time: this.animTime, dt });
+
+    if (this.state === 'FOLLOWING' && this.alive && !this.beingCarried && this.voiceTimer <= 0) {
+      if (dist > 6.2 || player.sprinting || this.health < 75) {
+        this.voiceTimer = 16 + Math.random() * 12;
+        if (Math.random() < 0.45) {
+          soundSystem.playVoice('j_no_puedo_correr', 20, 0.95, this.position);
+        }
+      }
+    }
   }
 }

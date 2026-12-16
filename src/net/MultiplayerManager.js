@@ -11,8 +11,9 @@ export class MultiplayerManager {
     this.bc = null;
     this.mode = 'none'; // 'ws' | 'local' | 'none'
     this.selfId = Math.random().toString(36).slice(2, 10);
-    this.room = null; // { code, hostId, started, players: [{ id, name, character, isHost }] }
+    this.room = null; // { code, hostId, started, isPublic, players: [{ id, name, character, isHost }] }
     this.localRooms = new Map(); // solo para fallback BroadcastChannel
+    this.discoveredRooms = new Map();
     this.listeners = new Map();
     this.connectPromise = null;
   }
@@ -114,6 +115,8 @@ export class MultiplayerManager {
       }
       if (msg.type === 'welcome') {
         this.selfId = msg.id;
+      } else if (msg.type === 'rooms_list') {
+        this.emit('rooms_list', msg.rooms || []);
       } else if (msg.type === 'room_joined' || msg.type === 'room_update') {
         if (msg.selfId) this.selfId = msg.selfId;
         this.room = msg.room;
@@ -144,7 +147,24 @@ export class MultiplayerManager {
       const msg = ev.data;
       if (!msg || msg.sender === this.selfId) return;
 
-      if (msg.type === 'bc_join_req' && this.room && this.isHost && this.room.code === msg.code) {
+      if (msg.type === 'bc_list_req' && this.room && this.isHost && this.room.isPublic !== false) {
+        const hostPlayer = this.room.players.find((p) => p.id === this.room.hostId);
+        this.bc.postMessage({
+          type: 'bc_list_res',
+          target: msg.sender,
+          room: {
+            code: this.room.code,
+            hostName: hostPlayer?.name || 'Anfitrión',
+            mapId: this.room.mapId || 'rescue',
+            playerCount: this.room.players.length,
+            maxPlayers: 4,
+            started: Boolean(this.room.started),
+          },
+        });
+      } else if (msg.type === 'bc_list_res' && msg.target === this.selfId && msg.room) {
+        this.discoveredRooms.set(msg.room.code, msg.room);
+        this.emit('rooms_list', Array.from(this.discoveredRooms.values()));
+      } else if (msg.type === 'bc_join_req' && this.room && this.isHost && this.room.code === msg.code) {
         if (this.room.started) {
           this.bc.postMessage({ type: 'bc_join_err', target: msg.sender, message: 'La partida ya comenzó en esa sala.' });
           return;
@@ -201,10 +221,34 @@ export class MultiplayerManager {
     });
   }
 
-  async createRoom(playerName = 'Anfitrión', character = 'Sebas', mapId = 'rescue') {
+  async listRooms() {
+    const mode = await this.ensureConnected();
+    if (mode === 'ws' && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'list_rooms' }));
+      return;
+    }
+    this.discoveredRooms.clear();
+    if (this.room && this.room.isPublic !== false) {
+      const hostPlayer = this.room.players.find((p) => p.id === this.room.hostId);
+      this.discoveredRooms.set(this.room.code, {
+        code: this.room.code,
+        hostName: hostPlayer?.name || 'Anfitrión',
+        mapId: this.room.mapId || 'rescue',
+        playerCount: this.room.players.length,
+        maxPlayers: 4,
+        started: Boolean(this.room.started),
+      });
+    }
+    this.emit('rooms_list', Array.from(this.discoveredRooms.values()));
+    if (this.bc) {
+      this.bc.postMessage({ type: 'bc_list_req', sender: this.selfId });
+    }
+  }
+
+  async createRoom(playerName = 'Anfitrión', character = 'Sebas', mapId = 'rescue', isPublic = true) {
     const mode = await this.ensureConnected();
     if (mode === 'ws') {
-      this.ws.send(JSON.stringify({ type: 'create_room', name: playerName, character, mapId }));
+      this.ws.send(JSON.stringify({ type: 'create_room', name: playerName, character, mapId, isPublic }));
       return;
     }
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -214,6 +258,7 @@ export class MultiplayerManager {
       code,
       hostId: this.selfId,
       started: false,
+      isPublic,
       mapId,
       mazeSeed: Math.floor(Math.random() * 999999) + 1,
       players: [{ id: this.selfId, name: String(playerName || 'Anfitrión').slice(0, 18), character, isHost: true }],
