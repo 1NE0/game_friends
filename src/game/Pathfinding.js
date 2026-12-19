@@ -5,7 +5,7 @@ const AGENT_PAD = 0.42;
 const COLS = Math.ceil((WORLD_BOUNDS.maxX - WORLD_BOUNDS.minX) / CELL_SIZE) + 1;
 const ROWS = Math.ceil((WORLD_BOUNDS.maxZ - WORLD_BOUNDS.minZ) / CELL_SIZE) + 1;
 const TOTAL_CELLS = COLS * ROWS;
-const MAX_ASTAR_PER_FRAME = 6;
+const MAX_ASTAR_PER_FRAME = 12;
 
 let astarFrameTs = 0;
 let astarFrameCount = 0;
@@ -209,6 +209,23 @@ export function isLineBlockedInGrid(x0, z0, x1, z1, colliders) {
   return !hasGridLineOfSight(grid, x0, z0, x1, z1);
 }
 
+export function isWalkablePoint(x, z, colliders) {
+  if (!colliders || colliders.length === 0) return true;
+  const grid = getNavGrid(colliders);
+  return grid[worldToGridZ(z) * COLS + worldToGridX(x)] === 0;
+}
+
+export function findNearestWalkablePoint(x, z, colliders, maxRadius = 10) {
+  if (!colliders || colliders.length === 0) return { x, z };
+  const grid = getNavGrid(colliders);
+  const cell = findNearestWalkable(grid, worldToGridX(x), worldToGridZ(z), maxRadius);
+  if (cell === -1) return null;
+  return {
+    x: gridToWorldX(cell % COLS),
+    z: gridToWorldZ(Math.floor(cell / COLS)),
+  };
+}
+
 const DIRS = [
   [1, 0, 1],
   [-1, 0, 1],
@@ -223,7 +240,7 @@ const DIRS = [
 /**
  * Calcula una ruta A* suavizada desde (startX, startZ) hasta (goalX, goalZ).
  */
-export function findPath(startX, startZ, goalX, goalZ, colliders, maxIterations = 2800) {
+export function findPath(startX, startZ, goalX, goalZ, colliders, maxIterations = 6500) {
   if (!colliders || colliders.length === 0) {
     return [{ x: goalX, z: goalZ }];
   }
@@ -235,8 +252,8 @@ export function findPath(startX, startZ, goalX, goalZ, colliders, maxIterations 
     return [{ x: goalX, z: goalZ }];
   }
 
-  const startCell = findNearestWalkable(grid, worldToGridX(startX), worldToGridZ(startZ), 5);
-  const goalCell = findNearestWalkable(grid, worldToGridX(goalX), worldToGridZ(goalZ), 6);
+  const startCell = findNearestWalkable(grid, worldToGridX(startX), worldToGridZ(startZ), 8);
+  const goalCell = findNearestWalkable(grid, worldToGridX(goalX), worldToGridZ(goalZ), 8);
 
   if (startCell === -1 || goalCell === -1 || startCell === goalCell) {
     return [{ x: goalX, z: goalZ }];

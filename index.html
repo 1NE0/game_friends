@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>5HUNTER — Cazadores de Monstruos 3D</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0e16'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='16' font-weight='bold' fill='%23f472b6'%3E5H%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/src/style.css?v=20261215k" />
+  <link rel="stylesheet" href="/src/style.css?v=20261215r" />
   <script type="importmap">
     {
       "imports": {
@@ -21,6 +21,15 @@
   <!-- HUD Principal -->
   <div id="hud" class="hidden">
     <div id="damage-vignette"></div>
+    <div id="distortion-overlay" aria-hidden="true"></div>
+    <svg width="0" height="0" style="position:absolute;pointer-events:none;" aria-hidden="true">
+      <defs>
+        <filter id="liquid-distort-filter" x="-10%" y="-10%" width="120%" height="120%">
+          <feTurbulence id="liquid-turb" type="fractalNoise" baseFrequency="0.018 0.028" numOctaves="2" seed="7" result="noise" />
+          <feDisplacementMap id="liquid-disp" in="SourceGraphic" in2="noise" scale="28" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
+      </defs>
+    </svg>
     <div id="top-bar">
       <div id="objective-box" class="panel">
         <div class="panel-label">OBJETIVO ACTUAL</div>
@@ -78,6 +87,27 @@
           <div id="detection-bar-fill"></div>
         </div>
       </div>
+    </div>
+
+    <!-- Ruleta de Armamento (Cajas de Armas) -->
+    <div id="weapon-roulette" class="hidden" aria-hidden="true">
+      <div class="roulette-title">🎰 RULETA DE ARMAMENTO</div>
+      <div class="roulette-viewport">
+        <div class="roulette-needle"></div>
+        <div id="roulette-track" class="roulette-track"></div>
+      </div>
+      <div id="roulette-result" class="roulette-result">Girando caja militar...</div>
+    </div>
+
+    <!-- Banner de jugador caído -->
+    <div id="downed-banner" class="hidden">
+      🩸 ¡CAÍSTE AL SUELO! Espera a que un compañero o bot IA mantenga <b>E</b> cerca para revivirte
+    </div>
+
+    <!-- Barra de progreso de reanimación -->
+    <div id="revive-progress-wrap" class="hidden">
+      <div id="revive-progress-label">💉 Reviviendo...</div>
+      <div class="revive-bar-bg"><div id="revive-progress-fill"></div></div>
     </div>
 
     <!-- Prompt de Interacción -->
@@ -433,7 +463,7 @@
           </div>
           <div class="intel-item">
             <span class="intel-icon">🔫</span>
-            <div><b>Arsenal Táctico</b><span>Encuentra cajas con el <b>Rifle VSK</b> automático y munición de escopeta.</span></div>
+            <div><b>Arsenal Táctico</b><span>Las cajas giran una <b>Ruleta</b> entre Escopeta, Rifle VSK y Arco; mantén <b>E</b> para revivir aliados caídos.</span></div>
           </div>
           <div class="intel-item">
             <span class="intel-icon">🩹</span>
@@ -459,23 +489,93 @@
     </div>
   </div>
 
-  <!-- Pantalla de Inventario (Tecla I) -->
+  <!-- Pantalla de Inventario estilo Libreta (Tecla I) -->
   <div id="inventory-modal" class="overlay hidden">
-    <div class="modal-card inv-modal">
-      <h2>MOCHILA E INVENTARIO</h2>
-      <p class="inv-hint">Arrastra los objetos hacia los slots <b>1 - 5</b> (clic derecho en un slot para vaciarlo)</p>
-      <div class="inv-section-label">OBJETOS DISPONIBLES</div>
-      <div id="backpack-grid" class="backpack-grid"></div>
-      <div id="craft-panel" class="craft-panel">
-        <div class="craft-info">
-          <span class="craft-title">🩹 CONSTRUIR VENDA (+35 salud)</span>
-          <span id="craft-status" class="craft-status">Tela: 0/1 · Alcohol: 0/1</span>
-        </div>
-        <button id="btn-craft-bandage" class="primary-btn craft-btn" disabled>CONSTRUIR VENDA</button>
+    <div class="notebook-wrapper">
+      <!-- Pestañas superiores de libreta -->
+      <div class="notebook-tabs" role="tablist">
+        <button type="button" class="nb-tab active" data-nb-tab="items">Objetos</button>
+        <button type="button" class="nb-tab" data-nb-tab="reminders">Recordatorios <span class="nb-exclaim">!</span></button>
+        <button type="button" class="nb-tab" data-nb-tab="notes">Notas</button>
+        <button type="button" class="nb-tab" data-nb-tab="craft">Fabricar</button>
       </div>
-      <div class="inv-section-label">SLOTS RÁPIDOS (1 - 5)</div>
-      <div id="modal-hotbar-grid" class="modal-hotbar-grid"></div>
-      <button id="btn-close-inv" class="primary-btn" style="margin-top:16px;">CERRAR [I]</button>
+
+      <div class="notebook-shell">
+        <div class="notebook-spiral" aria-hidden="true"></div>
+        <div class="notebook-pencil" aria-hidden="true">
+          <div class="pencil-strap"></div>
+          <div class="pencil-eraser"></div>
+          <div class="pencil-body"></div>
+          <div class="pencil-tip"></div>
+        </div>
+        <button id="btn-close-inv" class="nb-close-btn" title="Cerrar [I]">✕ [I]</button>
+
+        <!-- Vista 1: Objetos (Cuadrícula 4x4 + Detalle a la derecha + Slots 1-5) -->
+        <div id="nb-pane-items" class="nb-pane active">
+          <div class="nb-spread">
+            <div class="nb-left-col">
+              <div id="backpack-grid" class="backpack-grid"></div>
+              <div class="nb-hotbar-section">
+                <div class="nb-hotbar-label">SLOTS RÁPIDOS (1 - 5 · Arrastra o clic para equipar · Clic der. vaciar)</div>
+                <div id="modal-hotbar-grid" class="modal-hotbar-grid"></div>
+              </div>
+            </div>
+            <div class="nb-right-col">
+              <div id="inv-detail-panel" class="nb-detail-panel">
+                <div class="nb-detail-art">
+                  <img id="inv-detail-img" class="nb-detail-img hidden" alt="" />
+                  <div id="inv-detail-empty-art" class="nb-detail-empty-art">Selecciona un objeto</div>
+                </div>
+                <h3 id="inv-detail-title" class="nb-detail-title">Mochila de Caza</h3>
+                <p id="inv-detail-desc" class="nb-detail-desc">Haz clic sobre cualquier objeto de la libreta para ver sus detalles o equiparlo en tus manos.</p>
+                <div id="inv-detail-meta" class="nb-detail-meta"></div>
+                <div id="inv-detail-actions" class="nb-detail-actions hidden">
+                  <button id="btn-inv-equip" type="button" class="nb-ink-btn">Equipar en Slot Activo</button>
+                  <button id="btn-inv-use" type="button" class="nb-ink-btn primary hidden">Usar Objeto</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Vista 2: Recordatorios -->
+        <div id="nb-pane-reminders" class="nb-pane hidden">
+          <div class="nb-notes-page">
+            <h3 class="nb-detail-title">Recordatorios de la Misión</h3>
+            <ul id="nb-reminders-list" class="nb-ink-list"></ul>
+          </div>
+        </div>
+
+        <!-- Vista 3: Notas de Campo -->
+        <div id="nb-pane-notes" class="nb-pane hidden">
+          <div class="nb-notes-page">
+            <h3 class="nb-detail-title">Diario de Campo · 5HUNTER</h3>
+            <ul class="nb-ink-list">
+              <li><b>Sigilo y Piedras (C / F):</b> Agáchate entre los arbustos y lanza piedras para distraer o aturdir unos segundos al enemigo.</li>
+              <li><b>Acechador y Crucifijo (✝️):</b> Si ves al monstruo cuadrúpedo, sostén el Crucifijo en tu mano para ahuyentarlo (resiste 3 usos antes de arder).</li>
+              <li><b>Hechizo de la Bruja (🐶):</b> Su rayo verde puede transformarte en perro durante 1 minuto; mientras seas perro los monstruos te ignorarán y solo podrás ladrar (<b>T</b>).</li>
+              <li><b>Cajas y Ruleta (🎰):</b> Las cajas militares giran una ruleta entre Escopeta, Rifle VSK y Arco silencioso.</li>
+              <li><b>Luna Llena (🌕):</b> Algunas noches cae una neblina densa con menor visibilidad y mayor presencia de monstruos.</li>
+              <li><b>Compañeros Caídos (E):</b> Si alguien cae a 0 de salud, mantén <b>E</b> junto a él para revivirlo. ¡Si todos caen, la cacería termina!</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Vista 4: Fabricación -->
+        <div id="nb-pane-craft" class="nb-pane hidden">
+          <div class="nb-notes-page">
+            <h3 class="nb-detail-title">Mesa de Primeros Auxilios</h3>
+            <p class="nb-detail-desc" style="margin-bottom:14px;">Combina tela limpia y alcohol antiséptico recogidos en las chozas o pasillos para improvisar vendas médicas (+35 salud).</p>
+            <div id="craft-panel" class="craft-panel nb-craft-card">
+              <div class="craft-info">
+                <span class="craft-title">🩹 CONSTRUIR VENDA (+35 salud)</span>
+                <span id="craft-status" class="craft-status">Tela: 0/1 · Alcohol: 0/1</span>
+              </div>
+              <button id="btn-craft-bandage" class="nb-ink-btn primary" disabled>CONSTRUIR VENDA</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -506,6 +606,6 @@
   </div>
 
   <div id="fade-curtain"></div>
-  <script type="module" src="/src/main.js?v=20261215k"></script>
+  <script type="module" src="/src/main.js?v=20261215r"></script>
 </body>
 </html>

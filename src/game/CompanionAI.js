@@ -22,6 +22,8 @@ export class CompanionAgent {
     this.yaw = this.homeRotY;
     this.mode = 'WAIT'; // 'WAIT' | 'FOLLOW'
     this.alive = true;
+    this.downed = false;
+    this.reviveTimer = 0;
     this.beingCarried = false;
     this.abductedBy = null;
     this.health = 100;
@@ -81,6 +83,8 @@ export class CompanionAgent {
     this.yaw = this.homeRotY;
     this.mode = 'WAIT';
     this.alive = true;
+    this.downed = false;
+    this.reviveTimer = 0;
     this.beingCarried = false;
     this.abductedBy = null;
     this.health = 100;
@@ -145,9 +149,10 @@ export class CompanionAgent {
   }
 
   takeDamage(amount) {
-    if (!this.alive || this.invulnTimer > 0) return false;
+    if (!this.alive || this.downed || this.invulnTimer > 0) return false;
     this.health = Math.max(0, this.health - amount);
     this.invulnTimer = 0.85;
+    this.reviveTimer = Math.max(0, this.reviveTimer - 0.8);
     if (this.name === 'Wiliam') {
       const clip = Math.random() < 0.5 ? 'w_quejido' : 'w_me_pego';
       soundSystem.playVoice(clip, 1.8, 0.95, this.position);
@@ -157,10 +162,24 @@ export class CompanionAgent {
     }
     if (this.health <= 0) {
       this.alive = false;
+      this.downed = true;
       this.sprinting = false;
-      return 'DEAD';
+      this.reviveTimer = 0;
+      return 'DOWNED';
     }
     return 'HIT';
+  }
+
+  revive(hp = 50) {
+    if (!this.downed) return;
+    this.downed = false;
+    this.alive = true;
+    this.health = hp;
+    this.invulnTimer = 2.2;
+    this.reviveTimer = 0;
+    this.beingCarried = false;
+    this.abductedBy = null;
+    soundSystem.playPickup();
   }
 
   findNearestEnemy(enemies) {
@@ -207,7 +226,7 @@ export class CompanionAgent {
     return bestBush;
   }
 
-  update(dt, player, enemies = [], companions = [], onThrowRock, onFireGun) {
+  update(dt, player, enemies = [], companions = [], onThrowRock, onFireGun, downedAllies = [], onReviveAlly = null) {
     this.animTime += dt;
     if (this.speakSprite) {
       const speaking = this.alive && !this.beingCarried && soundSystem.activeSpeaker === this.name;
@@ -224,6 +243,11 @@ export class CompanionAgent {
     if (this.gunShootTimer > 0) this.gunShootTimer = Math.max(0, this.gunShootTimer - dt);
     if (this.isDog) {
       this.dogTimer = Math.max(0, this.dogTimer - dt);
+      this.dogBarkTimer = (this.dogBarkTimer ?? (4 + Math.random() * 4)) - dt;
+      if (this.dogBarkTimer <= 0 && this.alive) {
+        this.dogBarkTimer = 6.0 + Math.random() * 5.0;
+        soundSystem.playDogBark(this.position);
+      }
       if (this.dogTimer <= 0) this.restoreHuman();
     }
 
@@ -323,6 +347,64 @@ export class CompanionAgent {
     if (this.gunMesh) {
       this.gunMesh.visible = this.combatMode;
     }
+
+    // Prioridad 1: ir a revivir a un aliado caído si está cerca y accesible
+    let rescueTarget = null;
+    let bestRescueDist = 95;
+    if (Array.isArray(downedAllies)) {
+      for (const ally of downedAllies) {
+        if (!ally || ally === this || !ally.downed || ally.beingCarried || ally.abductedBy) continue;
+        const dAlly = Math.hypot(ally.position.x - this.position.x, ally.position.z - this.position.z);
+        if (dAlly < bestRescueDist) {
+          bestRescueDist = dAlly;
+          rescueTarget = ally;
+        }
+      }
+    }
+    if (rescueTarget) {
+      const rx = rescueTarget.position.x - this.position.x;
+      const rz = rescueTarget.position.z - this.position.z;
+      this.crouching = bestRescueDist <= 1.95;
+      if (bestRescueDist > 1.95) {
+        this.reviveTimer = 0;
+        const wp = bestRescueDist > 2.6
+          ? getNextPathWaypoint(this.position, rescueTarget.position, this.world.colliders, this.pathState, dt)
+          : rescueTarget.position;
+        const mx = wp.x - this.position.x;
+        const mz = wp.z - this.position.z;
+        const mLen = Math.hypot(mx, mz);
+        if (mLen > 0.01) {
+          const rSpeed = 7.4;
+          this.sprinting = true;
+          this.position.x += (mx / mLen) * rSpeed * dt;
+          this.position.z += (mz / mLen) * rSpeed * dt;
+          resolveCircleCollisions(this.position, 0.42, this.world.colliders);
+          this.faceDirection(mx, mz, dt * 10);
+        }
+        this.position.y = getTerrainHeight(this.position.x, this.position.z);
+        this.group.position.copy(this.position);
+        this.group.rotation.y = this.yaw;
+        this.currentAnimState = this.combatMode ? 'runGun' : 'run';
+        updateCharacterAnimation(this.instance, { state: this.currentAnimState, time: this.animTime, dt });
+        if (!this.isDog) this.updateGunTransform();
+        return;
+      }
+      // Llegó junto al aliado caído: agacharse y revivirlo durante ~2.6s
+      this.sprinting = false;
+      this.faceDirection(rx, rz, dt * 10);
+      this.reviveTimer += dt;
+      this.position.y = getTerrainHeight(this.position.x, this.position.z);
+      this.group.position.copy(this.position);
+      this.group.rotation.y = this.yaw;
+      this.currentAnimState = 'crouch';
+      updateCharacterAnimation(this.instance, { state: 'crouch', time: this.animTime, dt });
+      if (this.reviveTimer >= 2.6) {
+        this.reviveTimer = 0;
+        onReviveAlly?.(rescueTarget, this);
+      }
+      return;
+    }
+    this.reviveTimer = 0;
 
     // En modo combate (al rescatar a Juancho) ayudan disparando con escopeta sin agacharse (solo si tienen línea de visión clara <= 14m)
     if (this.combatMode) {
@@ -596,9 +678,9 @@ export class CompanionAgent {
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
-    // Apagar linterna al entrar en sigilo, esconderse o estar lejos (ahorra pases de luz en GPU)
+    // Apagar linterna al entrar en sigilo, esconderse, transformarse en perro o estar lejos
     const distToPlayerSq = (this.position.x - player.position.x) ** 2 + (this.position.z - player.position.z) ** 2;
-    this.flashlightOn = !this.crouching && !this.inBush;
+    this.flashlightOn = !this.isDog && !this.crouching && !this.inBush;
     this.flashlight.intensity = this.flashlightOn && distToPlayerSq < 26 * 26 ? 9 : 0;
     this.flashlight.position.set(this.position.x, this.position.y + 1.35, this.position.z);
     this.flashlightTarget.position.set(

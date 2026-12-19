@@ -381,15 +381,14 @@ server.on('upgrade', (req, socket) => {
           const room = rooms.get(peerState.roomCode);
           if (!room || room.hostId !== peerState.id || room.started) return;
           room.mapId = ['maze', 'slum'].includes(msg.mapId) ? msg.mapId : 'rescue';
-          if (room.mapId !== 'rescue') {
-            room.mazeSeed = Math.floor(Math.random() * 999999) + 1;
-          }
+          room.mazeSeed = Math.floor(Math.random() * 999999) + 1;
           broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
           broadcastRoomsList();
         } else if (msg.type === 'start_game') {
           const room = rooms.get(peerState.roomCode);
           if (!room || room.hostId !== peerState.id) return;
           room.started = true;
+          if (!room.mazeSeed) room.mazeSeed = Math.floor(Math.random() * 999999) + 1;
           broadcastRoom(room, { type: 'game_started', room: serializeRoom(room) });
           broadcastRoomsList();
         } else if (msg.type === 'leave_room') {

@@ -7,6 +7,8 @@ import {
   createMedkitPickup,
   createGunBoxPickup,
   placePropPacks,
+  isFullMoonSeed,
+  applyFullMoonAtmosphere,
 } from './WorldBuilder.js';
 
 function mulberry32(seed) {
@@ -24,6 +26,7 @@ export class MazeWorldBuilder {
   constructor(scene, seed = 12345) {
     this.scene = scene;
     this.seed = seed;
+    this.fullMoon = isFullMoonSeed(this.seed);
     this.rng = mulberry32(seed);
     this.colliders = [];
     this.bushes = [];
@@ -143,14 +146,20 @@ export class MazeWorldBuilder {
     this.lighterPickup = null;
     this.witchTotem = null;
 
-    // Iluminación nocturna de terror (oscuridad densa + niebla cerrada)
-    this.scene.background = new THREE.Color(0x010206);
-    this.scene.fog = new THREE.FogExp2(0x020308, 0.045);
+    // Iluminación nocturna de terror (más espesa en modo Luna Llena)
+    applyFullMoonAtmosphere(this.scene, this.fullMoon, {
+      isMaze: true,
+      baseBg: 0x010206,
+      baseFogColor: 0x020308,
+      baseFogDensity: 0.045,
+      moonFogColor: 0x091526,
+      moonFogDensity: 0.072,
+    });
 
-    const hemi = new THREE.HemisphereLight(0x1e293b, 0x05070a, 0.16);
+    const hemi = new THREE.HemisphereLight(this.fullMoon ? 0x60a5fa : 0x1e293b, 0x05070a, this.fullMoon ? 0.28 : 0.16);
     this.scene.add(hemi);
 
-    const moon = new THREE.DirectionalLight(0x475569, 0.22);
+    const moon = new THREE.DirectionalLight(this.fullMoon ? 0x93c5fd : 0x475569, this.fullMoon ? 0.38 : 0.22);
     moon.position.set(45, 75, 35);
     moon.castShadow = true;
     moon.shadow.mapSize.set(512, 512);
@@ -249,6 +258,15 @@ export class MazeWorldBuilder {
     }
     this.colliders.push({ x: startX - 1.2, z: startZ + 4.2, radius: 1.25 });
     this.colliders.push({ x: startX + 1.2, z: startZ + 4.2, radius: 1.25 });
+
+    // Cerrar la salida detrás y a los lados del carro para no salir del laberinto
+    for (let bx = startX - 9; bx <= startX + 9; bx += 2.2) {
+      this.colliders.push({ x: bx, z: startZ + 8.0, radius: 1.6 });
+    }
+    for (let bz = startZ; bz <= startZ + 8.5; bz += 2.2) {
+      this.colliders.push({ x: startX - 7.5, z: bz, radius: 1.6 });
+      this.colliders.push({ x: startX + 7.5, z: bz, radius: 1.6 });
+    }
 
     // Baliza de extracción sobre el carro (se enciende al recoger el Tótem de la Bruja)
     const exitBeacon = new THREE.Mesh(
@@ -492,6 +510,14 @@ export class MazeWorldBuilder {
     }
 
     return {
+      seed: this.seed,
+      fullMoon: this.fullMoon,
+      bounds: {
+        minX: -HALF + 4,
+        maxX: HALF - 4,
+        minZ: -HALF + 4,
+        maxZ: startZ + 7.2,
+      },
       colliders: this.colliders,
       bushes: this.bushes,
       huts: this.huts,

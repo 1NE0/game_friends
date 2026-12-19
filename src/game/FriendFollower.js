@@ -11,7 +11,7 @@ export class FriendFollower {
     this.scene = scene;
     this.world = world;
 
-    this.homePos = new THREE.Vector3(-28.8, 0, -109.5);
+    this.homePos = new THREE.Vector3(world?.juanchoPos?.x ?? -28.8, 0, world?.juanchoPos?.z ?? -109.5);
     this.position = this.homePos.clone();
 
     // Estera donde está sedado/raptado al inicio
@@ -32,6 +32,7 @@ export class FriendFollower {
     this.alive = true;
     this.invulnTimer = 0;
     this.beingCarried = false;
+    this.followTargetId = null;
     this.animTime = 0;
     this.voiceTimer = 4.0 + Math.random() * 5.0;
     this.pathState = createPathState();
@@ -48,6 +49,7 @@ export class FriendFollower {
     this.alive = true;
     this.invulnTimer = 0;
     this.beingCarried = false;
+    this.followTargetId = null;
     this.voiceTimer = 4.0 + Math.random() * 5.0;
     this.pathState = createPathState();
     this.position.copy(this.homePos);
@@ -56,13 +58,36 @@ export class FriendFollower {
     updateCharacterAnimation(this.instance, { state: 'sleeping', time: 0, dt: 0.016 });
   }
 
-  wakeUp() {
+  wakeUp(leaderId = null) {
     this.state = 'FOLLOWING';
     this.health = 100;
     this.alive = true;
+    this.followTargetId = leaderId || null;
     this.voiceTimer = 10.0;
     const key = Math.random() < 0.5 ? 'j_muchachos' : 'j_estoy_aqui';
     soundSystem.playVoice(key, 4, 0.95, this.position);
+  }
+
+  resolveLeader(player, remotePlayers = []) {
+    if (this.followTargetId) {
+      for (const rp of remotePlayers) {
+        if (rp && rp.id === this.followTargetId && rp.alive !== false && rp.position) {
+          return rp;
+        }
+      }
+    }
+    if (player && !player.dead && player.alive !== false) return player;
+    let nearest = null;
+    let bestD = Infinity;
+    for (const rp of remotePlayers) {
+      if (!rp || rp.alive === false || !rp.position) continue;
+      const d = Math.hypot(rp.position.x - this.position.x, rp.position.z - this.position.z);
+      if (d < bestD) {
+        bestD = d;
+        nearest = rp;
+      }
+    }
+    return nearest || player;
   }
 
   takeDamage(amount) {
@@ -136,15 +161,16 @@ export class FriendFollower {
       return;
     }
 
-    // Seguir al jugador manteniendo ~2.4m de distancia
-    const dx = player.position.x - this.position.x;
-    const dz = player.position.z - this.position.z;
+    // Seguir al jugador guía actual (cualquier jugador que haya interactuado con Juancho) manteniendo ~2.4m
+    const leader = this.resolveLeader(player, remotePlayers);
+    const dx = leader.position.x - this.position.x;
+    const dz = leader.position.z - this.position.z;
     const dist = Math.hypot(dx, dz);
 
     let animState = 'idle';
     if (dist > 2.4) {
-      const speed = dist > 7 ? 7.6 : player.crouching ? 2.8 : 5.2;
-      const waypoint = getNextPathWaypoint(this.position, player.position, this.world.colliders, this.pathState, dt);
+      const speed = dist > 7 ? 7.6 : leader.crouching ? 2.8 : 5.2;
+      const waypoint = getNextPathWaypoint(this.position, leader.position, this.world.colliders, this.pathState, dt);
       const wx = waypoint.x - this.position.x;
       const wz = waypoint.z - this.position.z;
       const wDist = Math.hypot(wx, wz) || 1;
@@ -156,8 +182,8 @@ export class FriendFollower {
       const diff = Math.atan2(Math.sin(targetYaw - this.group.rotation.y), Math.cos(targetYaw - this.group.rotation.y));
       this.group.rotation.y += diff * Math.min(1, dt * 10);
 
-      animState = speed > 6 ? 'run' : player.crouching ? 'crouchWalk' : 'walk';
-    } else if (player.crouching) {
+      animState = speed > 6 ? 'run' : leader.crouching ? 'crouchWalk' : 'walk';
+    } else if (leader.crouching) {
       animState = 'crouch';
     }
 
@@ -167,7 +193,7 @@ export class FriendFollower {
     updateCharacterAnimation(this.instance, { state: animState, time: this.animTime, dt });
 
     if (this.state === 'FOLLOWING' && this.alive && !this.beingCarried && this.voiceTimer <= 0) {
-      if (dist > 6.2 || player.sprinting || this.health < 75) {
+      if (dist > 6.2 || leader.sprinting || this.health < 75) {
         this.voiceTimer = 16 + Math.random() * 12;
         if (Math.random() < 0.45) {
           soundSystem.playVoice('j_no_puedo_correr', 20, 0.95, this.position);

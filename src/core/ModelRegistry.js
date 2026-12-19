@@ -174,6 +174,7 @@ export const MODEL_CATALOG = {
   passageArch: { url: '/models/props/passage_arch.glb', targetHeight: 3.8, scale: 1, rotationY: 0, yOffset: 0 },
   shotgunView: { url: '/models/brazo_escopeta.glb', targetHeight: 0.28, scale: 1, rotationY: Math.PI, yOffset: 0 },
   vskView: { url: '/models/vsk_rifle.glb', targetHeight: 0.30, scale: 1, rotationY: 0, yOffset: 0 },
+  bowView: { url: '/models/arco_flechas.glb', targetHeight: 0.38, scale: 1, rotationY: 0, yOffset: 0 },
   shotgunPickup: { url: '/models/props/shotgun_pickup.glb', targetHeight: 0.32, scale: 1, rotationY: 0, yOffset: 0 },
   shotgunAlone: { url: '/models/shotgun_alone.glb', targetHeight: 0.22, scale: 1, rotationY: 0, yOffset: 0 },
   ammoShells: { url: '/models/props/ammo_shells.glb', targetHeight: 0.24, scale: 1, rotationY: 0, yOffset: 0 },
@@ -194,7 +195,7 @@ const EXTRA_MIXAMO_CLIPS = [
   { name: 'idle', url: '/models/animations/Breathing Idle.fbx', scope: 'all' },
   { name: 'run', url: '/models/animations/Running.fbx', scope: 'all' },
   { name: 'crouchwalk', url: '/models/animations/sigilo.fbx', scope: 'all' },
-  { name: 'throw', url: '/models/animations/launch_rock_floor.fbx', scope: 'friend' },
+  { name: 'throw', url: '/models/animations/launch_rock_floor.fbx', scope: 'all' },
   { name: 'carryrun', url: '/models/animations/run_carry_on_arms.fbx', scope: 'friend' },
   { name: 'gunplay', url: '/models/animations/gunplay_friends.fbx', scope: 'friend' },
   { name: 'rungun', url: '/models/animations/run_gun_friends.fbx', scope: 'friend' },
@@ -871,7 +872,7 @@ class ModelRegistry {
 
       const customMat = cfg.textures ? await this.loadPbrMaterial(cfg.textures) : null;
 
-      const isViewModel = key === 'shotgunView' || key === 'vskView';
+      const isViewModel = key === 'shotgunView' || key === 'vskView' || key === 'bowView';
       const skipShadowKeys = new Set([
         'bush', 'campfire', 'medicine', 'ammoShells', 'medkit', 'gunBox', 'crate', 'shotgunPickup', 'shotgunAlone',
       ]);
@@ -922,6 +923,18 @@ class ModelRegistry {
         });
       }
 
+      if (key === 'bowView' && animations.length > 0) {
+        animations.forEach((clip) => {
+          const clean = (clip.name || '').split('|').pop().toLowerCase();
+          if (clean === 'attack') clip.name = 'shoot';
+          else if (clean === 'select') clip.name = 'equip';
+          else if (clean === 'deselect') clip.name = 'deselect';
+          else if (clean === 'hide') clip.name = 'hide';
+          else if (clean === 'idle') clip.name = 'idle';
+          else if (clean) clip.name = clean;
+        });
+      }
+
       if (key === 'quadruped') {
         let embeddedMap = null;
         rootScene.traverse((obj) => {
@@ -966,9 +979,17 @@ class ModelRegistry {
 
       let autoScale = 1;
       let yFix = 0;
+      let xFix = 0;
+      let zFix = 0;
       if (cfg.targetHeight && size.y > 0.001) {
         autoScale = cfg.targetHeight / size.y;
         yFix = -box.min.y * autoScale;
+        if (key === 'bowView') {
+          const center = new THREE.Vector3();
+          box.getCenter(center);
+          xFix = -center.x * autoScale;
+          zFix = -center.z * autoScale;
+        }
       }
 
       // Normalizar nombres nativos y agregar clips faltantes de Mixamo con retargeting en espacio de mundo
@@ -1024,7 +1045,7 @@ class ModelRegistry {
         }
       }
 
-      return { scene: rootScene, animations, autoScale, yFix };
+      return { scene: rootScene, animations, autoScale, yFix, xFix, zFix };
     } catch (err) {
       console.warn(`No se pudo cargar modelo ${key} (${url}):`, err);
       return null;
@@ -1061,7 +1082,7 @@ class ModelRegistry {
       clone.scale.multiplyScalar(finalScale);
       clone.rotation.y += cfg.rotationY ?? 0;
       const basePosY = clone.position.y + (cached.yFix ?? 0) + (cfg.yOffset ?? 0);
-      clone.position.y = basePosY;
+      clone.position.set(cached.xFix ?? 0, basePosY, cached.zFix ?? 0);
       wrapper.add(clone);
 
       let mixer = null;

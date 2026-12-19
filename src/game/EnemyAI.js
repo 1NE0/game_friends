@@ -1,10 +1,33 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
-import { getTerrainHeight, WORLD_BOUNDS, FOREST_TRAILS } from '../world/WorldBuilder.js';
+import { getTerrainHeight, WORLD_BOUNDS, FOREST_TRAILS, distToTrailNetwork } from '../world/WorldBuilder.js';
 import { getColliderGrid, resolveCircleCollisions } from './PlayerController.js';
 import { updateCharacterAnimation } from './AnimationHelper.js';
 import { soundSystem } from '../core/SoundSystem.js';
-import { createPathState, getNextPathWaypoint, isLineBlockedInGrid } from './Pathfinding.js';
+import {
+  createPathState,
+  getNextPathWaypoint,
+  isLineBlockedInGrid,
+  isWalkablePoint,
+  findNearestWalkablePoint,
+} from './Pathfinding.js';
+
+function getNearestForestTrailPoint(px, pz, goalPos = null) {
+  let best = null;
+  let bestScore = Infinity;
+  for (const poly of FOREST_TRAILS) {
+    for (const [tx, tz] of poly) {
+      const dSelf = Math.hypot(tx - px, tz - pz);
+      const dGoal = goalPos ? Math.hypot(tx - goalPos.x, tz - goalPos.z) : 0;
+      const score = dSelf + dGoal * 0.25;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { x: tx, z: tz };
+      }
+    }
+  }
+  return best || { x: 0, z: pz };
+}
 
 const _alertMatCache = new Map();
 let _sharedEnemyUi = null;
@@ -130,7 +153,7 @@ export class EnemyAgent {
     this.normalModelKey = resolvedKey;
     this.isWitch = resolvedKey === 'witch';
     this.isQuadruped = resolvedKey === 'quadruped';
-    this.maxHp = this.isQuadruped ? 820 : isBoss ? 240 : 100;
+    this.maxHp = this.isQuadruped ? 820 : this.isWitch ? 220 : isBoss ? 240 : 100;
     this.hp = this.maxHp;
     this.dead = false;
     this.walkSpeed = speed;
@@ -144,6 +167,8 @@ export class EnemyAgent {
     this.onAbductEnd = null;
     this.onFlybyScare = null;
     this.onCrucifixRepel = null;
+    this.onThrowLiquid = null;
+    this.onRemoteWitchSpell = null;
     this.scaredByCrucifix = false;
     this.quadCarryingCorpse = false;
     this.eatTarget = null;
@@ -151,8 +176,12 @@ export class EnemyAgent {
     this.spellCooldown = 0;
     this.spellBeamTimer = 0;
     this.spellBeam = null;
+    this.liquidThrowCooldown = 3.5 + Math.random() * 4.5;
+    this.throwAnimTimer = 0;
+    this.pendingLiquidThrow = null;
     this.isTransformed = resolvedKey === 'warriorDemon';
-    this.demonTauntTimer = 2.0 + Math.random() * 5.0;
+    this.demonTauntTimer = 1.2 + Math.random() * 2.8;
+    this.forestStuckTimer = 0;
     this.quadPhase = 'PATROL';
     this.quadTarget = null;
     this.abductTarget = null;
@@ -263,7 +292,7 @@ export class EnemyAgent {
   }
 
   transformToDemon() {
-    if (this.isBoss || this.isTransformed || this.dead) return;
+    if (this.isBoss || this.isWitch || this.isQuadruped || this.isTransformed || this.dead) return;
     if (this.swapModel('warriorDemon')) {
       this.isTransformed = true;
       this.walkSpeed = this.baseWalkSpeed * 1.18;
@@ -358,8 +387,12 @@ export class EnemyAgent {
       this.quadScreamFrom = null;
       this.quadBlacklist?.clear();
     }
-    this.maxHp = this.isQuadruped ? 520 : this.isBoss ? 240 : 100;
+    this.maxHp = this.isQuadruped ? 820 : this.isWitch ? 220 : this.isBoss ? 240 : 100;
     this.hp = this.maxHp;
+    this.dead = false;
+    this.liquidThrowCooldown = 3.5 + Math.random() * 4.5;
+    this.throwAnimTimer = 0;
+    this.pendingLiquidThrow = null;
     this.dead = false;
     if (this.hpBarGroup) {
       this.hpBarGroup.visible = false;
@@ -444,7 +477,7 @@ export class EnemyAgent {
   }
 
   canDetectTarget(target) {
-    if (!target || target.dead || target.alive === false || target.isDog) {
+    if (!target || target.dead || target.downed || target.alive === false || target.isDog) {
       return { seen: false, heard: false, strength: 0, dist: Infinity, target };
     }
     const toX = target.position.x - this.position.x;
@@ -491,8 +524,8 @@ export class EnemyAgent {
 
   detectBestTarget(player, companions, friend = null) {
     const candidates = [
-      ...(player && !player.dead && player.alive !== false ? [player] : []),
-      ...companions.filter((c) => c && !c.dead && c.alive !== false),
+      ...(player && !player.dead && !player.downed && player.alive !== false ? [player] : []),
+      ...companions.filter((c) => c && !c.dead && !c.downed && c.alive !== false),
     ];
     if (friend && friend.state === 'FOLLOWING' && friend.alive && !friend.beingCarried) {
       candidates.push(friend);
@@ -527,6 +560,18 @@ export class EnemyAgent {
     }
     if (this.attackCooldown > 0) this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     if (this.attackAnimTimer > 0) this.attackAnimTimer = Math.max(0, this.attackAnimTimer - dt);
+    if (this.throwAnimTimer > 0) this.throwAnimTimer = Math.max(0, this.throwAnimTimer - dt);
+    if (this.liquidThrowCooldown > 0) this.liquidThrowCooldown = Math.max(0, this.liquidThrowCooldown - dt);
+    if (this.pendingLiquidThrow) {
+      this.pendingLiquidThrow.delay -= dt;
+      if (this.pendingLiquidThrow.delay <= 0) {
+        const queued = this.pendingLiquidThrow;
+        this.pendingLiquidThrow = null;
+        if (this.stunTimer <= 0 && this.hitTimer <= 0 && !this.dead && queued.target) {
+          this.onThrowLiquid?.(this, queued.target);
+        }
+      }
+    }
     if (this.spellCooldown > 0) this.spellCooldown = Math.max(0, this.spellCooldown - dt);
     if (this.spellBeamTimer > 0) {
       this.spellBeamTimer = Math.max(0, this.spellBeamTimer - dt);
@@ -564,8 +609,8 @@ export class EnemyAgent {
             if (onFriendAttacked) onFriendAttacked();
           } else if (hitTarget?.takeDamage) {
             const res = hitTarget.takeDamage(this.damage);
-            if (res === 'DEAD' && onCompanionKilled) {
-              onCompanionKilled(hitTarget.name);
+            if ((res === 'DEAD' || res === 'DOWNED') && onCompanionKilled) {
+              onCompanionKilled(hitTarget.name, res === 'DOWNED');
             }
           } else if (hitTarget?.id && onRemoteAttacked) {
             onRemoteAttacked(hitTarget.id, this.damage, this.isBoss);
@@ -721,7 +766,7 @@ export class EnemyAgent {
       if (this.isTransformed) {
         this.demonTauntTimer -= dt;
         if (this.demonTauntTimer <= 0) {
-          this.demonTauntTimer = 5.5 + Math.random() * 6.5;
+          this.demonTauntTimer = 3.2 + Math.random() * 3.8;
           this.tryTriggerDemonTaunt(player, false);
         } else if (dist < 30 && Math.random() < dt * 0.22) {
           soundSystem.playDemonRoar(4.5, this.position);
@@ -732,7 +777,7 @@ export class EnemyAgent {
 
       if (
         this.isWitch &&
-        dist <= 13.5 &&
+        dist <= 14.5 &&
         dist > 2.4 &&
         this.activeTarget &&
         !this.activeTarget.isDog &&
@@ -741,11 +786,12 @@ export class EnemyAgent {
       ) {
         this.faceDirection(dx, dz, dt * 10);
         if (this.spellCooldown <= 0) {
-          this.spellCooldown = 3.4;
+          this.spellCooldown = 3.8;
           this.attackAnimTimer = 0.72;
           this.actionSeq++;
           const castTarget = this.activeTarget;
-          const doTransform = Math.random() < 0.45 && typeof castTarget.transformToDog === 'function';
+          const canDog = !castTarget.isDog && (typeof castTarget.transformToDog === 'function' || Boolean(castTarget.id));
+          const doTransform = Math.random() < 0.55 && canDog;
           soundSystem.playWitchSpell(doTransform, this.position);
 
           // Rayo mágico visual desde el báculo de la bruja hasta el objetivo
@@ -770,15 +816,44 @@ export class EnemyAgent {
           this.spellBeamTimer = 0.28;
 
           if (doTransform) {
-            castTarget.transformToDog(18);
+            if (typeof castTarget.transformToDog === 'function') {
+              castTarget.transformToDog(60);
+            } else if (castTarget?.id && this.onRemoteWitchSpell) {
+              this.onRemoteWitchSpell(castTarget.id, true, this.damage, 60);
+            }
           } else if (castTarget === player) {
             player.takeDamage(this.damage);
           } else if (castTarget?.takeDamage) {
             const res = castTarget.takeDamage(this.damage);
-            if (res === 'DEAD' && onCompanionKilled) onCompanionKilled(castTarget.name);
+            if ((res === 'DEAD' || res === 'DOWNED') && onCompanionKilled) onCompanionKilled(castTarget.name, res === 'DOWNED');
+          } else if (castTarget?.id && this.onRemoteWitchSpell) {
+            this.onRemoteWitchSpell(castTarget.id, false, this.damage, 0);
           }
         }
         moveState = this.attackAnimTimer > 0 ? 'skill' : 'combatIdle';
+      } else if (
+        !this.isBoss &&
+        !this.isWitch &&
+        !this.isQuadruped &&
+        !this.isTransformed &&
+        this.activeTarget &&
+        !this.activeTarget.isDog &&
+        (this.throwAnimTimer > 0 || (
+          dist >= 5.0 &&
+          dist <= 16.5 &&
+          this.liquidThrowCooldown <= 0 &&
+          this.attackAnimTimer <= 0 &&
+          !lineBlockedByObstacles(this.position.x, this.position.z, targetPos.x, targetPos.z, this.world)
+        ))
+      ) {
+        this.faceDirection(dx, dz, dt * 11);
+        if (this.throwAnimTimer <= 0) {
+          this.throwAnimTimer = 0.85;
+          this.liquidThrowCooldown = 8.5 + Math.random() * 5.0;
+          this.pendingLiquidThrow = { target: this.activeTarget, delay: 0.34 };
+          this.actionSeq++;
+        }
+        moveState = 'throw';
       } else {
         const inAttackRange = dist <= 1.55 || (this.currentAnimState === 'combatIdle' && dist <= 1.85);
         if ((inAttackRange || (this.attackAnimTimer > 0 && !this.isWitch)) && (hordeActive || this.state === 'ALERT') && this.activeTarget) {
@@ -888,15 +963,27 @@ export class EnemyAgent {
     const directDist = Math.hypot(target.x - this.position.x, target.z - this.position.z);
     if (directDist < 0.01) {
       this.lastMoveRatio = 1;
+      this.forestStuckTimer = 0;
       return;
+    }
+
+    // Si un demonio cayó en zona densa de árboles del bosque lejos del sendero, guiarlo o sacarlo al sendero más cercano
+    let navTarget = target;
+    if (
+      !this.world?.isMazeLevel &&
+      this.position.z > 42 &&
+      distToTrailNetwork(this.position.x, this.position.z) > 6.5 &&
+      isLineBlockedInGrid(this.position.x, this.position.z, target.x, target.z, this.world.colliders)
+    ) {
+      navTarget = getNearestForestTrailPoint(this.position.x, this.position.z, target);
     }
 
     const needNav =
       directDist > 1.6 ||
-      isLineBlockedInGrid(this.position.x, this.position.z, target.x, target.z, this.world.colliders);
+      isLineBlockedInGrid(this.position.x, this.position.z, navTarget.x, navTarget.z, this.world.colliders);
     const waypoint = needNav
-      ? getNextPathWaypoint(this.position, target, this.world.colliders, this.pathState, dt)
-      : target;
+      ? getNextPathWaypoint(this.position, navTarget, this.world.colliders, this.pathState, dt)
+      : navTarget;
 
     const dx = waypoint.x - this.position.x;
     const dz = waypoint.z - this.position.z;
@@ -942,11 +1029,35 @@ export class EnemyAgent {
       this.position.z = bestZ;
       this.lastMoveRatio = Math.min(1, bestMove / stepDist);
       this.faceDirection(Math.sin(bestAng), Math.cos(bestAng), dt * 9);
-      return;
+    } else {
+      this.lastMoveRatio = stepDist > 0.002 ? Math.min(1, moved / stepDist) : 1;
+      this.faceDirection(dx, dz, dt * 9);
     }
 
-    this.lastMoveRatio = stepDist > 0.002 ? Math.min(1, moved / stepDist) : 1;
-    this.faceDirection(dx, dz, dt * 9);
+    if (this.lastMoveRatio < 0.25) {
+      this.forestStuckTimer += dt;
+      if (this.forestStuckTimer >= 1.2 && this.pathState) {
+        this.pathState.repathTimer = 0;
+      }
+      if (this.forestStuckTimer >= 2.2) {
+        this.forestStuckTimer = 0;
+        const free =
+          !this.world?.isMazeLevel && this.position.z > 42 && distToTrailNetwork(this.position.x, this.position.z) > 6.5
+            ? getNearestForestTrailPoint(this.position.x, this.position.z, target)
+            : findNearestWalkablePoint(this.position.x, this.position.z, this.world.colliders, 12);
+        if (free) {
+          this.position.x = free.x;
+          this.position.z = free.z;
+          resolveCircleCollisions(this.position, 0.45, this.world.colliders);
+          if (this.pathState) {
+            this.pathState.waypoints = [];
+            this.pathState.repathTimer = 0;
+          }
+        }
+      }
+    } else {
+      this.forestStuckTimer = Math.max(0, this.forestStuckTimer - dt * 1.5);
+    }
   }
 
   faceDirection(dx, dz, alpha) {
@@ -964,29 +1075,37 @@ export class EnemyAgent {
 
   tryTriggerDemonTaunt(player, onSpot = false) {
     if (!this.isTransformed || this.dead) return;
-    const t = this.activeTarget;
+    let t = this.activeTarget;
+    if (!t || !t.position) t = player;
     if (!t || !t.position) return;
-    const dist = Math.hypot(t.position.x - this.position.x, t.position.z - this.position.z);
-    if (dist > 26) return;
+    let dist = Math.hypot(t.position.x - this.position.x, t.position.z - this.position.z);
+    if (dist > 36 && player?.position && t !== player) {
+      const dp = Math.hypot(player.position.x - this.position.x, player.position.z - this.position.z);
+      if (dp <= 36) {
+        t = player;
+        dist = dp;
+      }
+    }
+    if (dist > 36) return;
 
     const isP = t === player;
-    const charId = isP ? (player.characterId || 'Sebas') : (t.name || t.characterId || '');
+    const charId = isP ? (player.characterId || 'Sebas') : (t.characterId || t.character || t.name || '');
 
     // Trigger específico: demonio detrás de Brayan
-    if (charId === 'Brayan' && dist <= 14) {
+    if (charId === 'Brayan' && dist <= 18) {
       const fwd = this.getActorForward(t, isP);
       const toDemonX = (this.position.x - t.position.x) / Math.max(0.01, dist);
       const toDemonZ = (this.position.z - t.position.z) / Math.max(0.01, dist);
       const dot = fwd.x * toDemonX + fwd.z * toDemonZ;
       if (dot < -0.15) {
-        if (soundSystem.playDemonTaunt('behind_brayan', this.position, { prob: 0.52, minInterval: 8.5, clipCooldown: 24 })) {
+        if (soundSystem.playDemonTaunt('behind_brayan', this.position, { prob: 0.72, minInterval: 4.5, clipCooldown: 14, maxDistance: 36 })) {
           return;
         }
       }
     }
 
-    if (!onSpot && Math.random() < 0.36) {
-      soundSystem.playDemonTaunt('burla', this.position, { prob: 0.30, minInterval: 9.0, clipCooldown: 28 });
+    if (!onSpot && Math.random() < 0.38) {
+      soundSystem.playDemonTaunt('burla', this.position, { prob: 0.65, minInterval: 4.5, clipCooldown: 14, maxDistance: 36 });
       return;
     }
 
@@ -996,9 +1115,10 @@ export class EnemyAgent {
       : charId === 'Wiliam' ? 'spot_william'
       : 'spot_any';
     soundSystem.playDemonTaunt(spotKind, this.position, {
-      prob: onSpot ? 0.42 : 0.30,
-      minInterval: 8.5,
-      clipCooldown: 24,
+      prob: onSpot ? 0.78 : 0.62,
+      minInterval: 4.5,
+      clipCooldown: 12,
+      maxDistance: 36,
     });
   }
 
@@ -1134,9 +1254,8 @@ export class EnemyAgent {
             friend.takeDamage(this.damage);
           } else if (hitTarget?.takeDamage) {
             const res = hitTarget.takeDamage(this.damage);
-            if (res === 'DEAD') {
-              if (onCompanionKilled) onCompanionKilled(hitTarget.name);
-              this.startCorpseCarryForEat(hitTarget, [player, ...companions]);
+            if ((res === 'DEAD' || res === 'DOWNED') && onCompanionKilled) {
+              onCompanionKilled(hitTarget.name, res === 'DOWNED');
             }
           } else if (hitTarget?.id && onRemoteAttacked) {
             onRemoteAttacked(hitTarget.id, this.damage, false);
@@ -1146,7 +1265,7 @@ export class EnemyAgent {
     }
 
     const inForestZone = (a) => {
-      if (!a || a.dead || a.alive === false || a.isDog || a.beingCarried || a.abductedBy) return false;
+      if (!a || a.dead || a.downed || a.alive === false || a.isDog || a.beingCarried || a.abductedBy) return false;
       if (a.mode === 'WAIT' && a.position.z > 246) return false;
       if (a.position.z > 256) return false;
       const blockedUntil = this.quadBlacklist.get(a) ?? 0;
@@ -1503,29 +1622,57 @@ export class EnemyAgent {
 }
 
 export function createVillageEnemies(scene, world) {
+  const trailZ = (z) => {
+    const seg = FOREST_TRAILS[0] || [];
+    for (let i = 0; i < seg.length - 1; i++) {
+      const [x1, z1] = seg[i];
+      const [x2, z2] = seg[i + 1];
+      if (z <= z1 && z >= z2) {
+        const t = (z1 - z) / Math.max(0.01, z1 - z2);
+        return x1 + (x2 - x1) * t;
+      }
+    }
+    return 0;
+  };
+
+  const bossX = world?.bossHutPos?.x ?? -30;
+  const bossZ = world?.bossHutPos?.z ?? -118;
+  const jX = world?.juanchoPos?.x ?? -28.8;
+  const jZ = world?.juanchoPos?.z ?? -109.5;
+  const meds = world?.medicineSpots || [];
+  const medPt = (idx, fx, fz) => meds[idx] ? [meds[idx].x, meds[idx].z] : [fx, fz];
+
   const patrols = [
     // Vigilantes del camino tras el letrero VILLAGORGONA
-    { id: 'w1', points: [[-8, 52], [8, 52], [6, 38], [-8, 38]] },
+    { id: 'w1', points: [[trailZ(52) - 6, 52], [trailZ(52) + 6, 52], [6, 38], [-8, 38]] },
     { id: 'w2', points: [[12, 26], [-12, 26], [-12, 12], [12, 12]] },
 
     // Plaza central y fogata
     { id: 'w3', points: [[-14, -2], [0, -24], [14, -2], [0, 4]] },
-    { id: 'w4', points: [[18, -18], [-18, -18], [-18, -38], [18, -38]] },
+    { id: 'w4', points: [[18, -18], [-18, -18], medPt(2, 0, -38), [18, -38]] },
 
-    // Sector Oeste (Chozas de curación / Medicamento 1)
-    { id: 'w5', points: [[-48, -12], [-74, -14], [-74, -38], [-46, -34]] },
+    // Sector Oeste
+    { id: 'w5', points: [[-48, -12], [-68, -14], medPt(0, -64, -34), [-46, -34]] },
     { id: 'w6', points: [[-60, -44], [-40, -44], [-40, -20], [-60, -20]] },
 
-    // Sector Este (Almacén / Medicamento 2)
-    { id: 'w7', points: [[46, -14], [76, -14], [76, -44], [48, -42]] },
+    // Sector Este
+    { id: 'w7', points: [[46, -14], [68, -14], medPt(1, 66, -38), [48, -42]] },
     { id: 'w8', points: [[58, -50], [38, -50], [38, -28], [58, -28]] },
 
-    // Sector Norte / Altar (Medicamento 3)
-    { id: 'w9', points: [[22, -74], [52, -74], [52, -102], [22, -102]] },
+    // Sector Norte / Altar
+    { id: 'w9', points: [[22, -74], [52, -74], medPt(3, 42, -88), [22, -102]] },
     { id: 'w10', points: [[-8, -62], [14, -62], [14, -84], [-8, -84]] },
 
-    // Guardia cerca del Ranchón de la Mujer
-    { id: 'w11', points: [[-16, -98], [-44, -98], [-44, -128], [-16, -128]] },
+    // Guardia cerca del Ranchón procedural de la Mujer / Juancho
+    {
+      id: 'w11',
+      points: [
+        [THREE.MathUtils.clamp(jX + 10, -72, 72), THREE.MathUtils.clamp(jZ + 10, -126, -65)],
+        [THREE.MathUtils.clamp(jX - 10, -72, 72), THREE.MathUtils.clamp(jZ + 10, -126, -65)],
+        [THREE.MathUtils.clamp(jX - 10, -72, 72), THREE.MathUtils.clamp(jZ - 8, -126, -65)],
+        [THREE.MathUtils.clamp(jX + 10, -72, 72), THREE.MathUtils.clamp(jZ - 8, -126, -65)],
+      ],
+    },
   ];
 
   const warriorKeys = ['warrior1', 'warrior2', 'warrior3'];
@@ -1542,15 +1689,15 @@ export function createVillageEnemies(scene, world) {
       })
   );
 
-  // Enemiga Principal: Su mujer (la jefa que lo tiene raptado)
+  // Enemiga Principal: Su mujer (patrulla alrededor del Ranchón procedural donde está Juancho)
   const wifeBoss = new EnemyAgent(scene, world, {
     id: 'wife-boss',
     isBoss: true,
     patrolPoints: [
-      [-23, -108],
-      [-37, -108],
-      [-37, -126],
-      [-22, -122],
+      [THREE.MathUtils.clamp(bossX + 8, -72, 72), THREE.MathUtils.clamp(bossZ + 9, -128, -60)],
+      [THREE.MathUtils.clamp(bossX - 8, -72, 72), THREE.MathUtils.clamp(bossZ + 9, -128, -60)],
+      [THREE.MathUtils.clamp(bossX - 8, -72, 72), THREE.MathUtils.clamp(bossZ - 9, -128, -60)],
+      [THREE.MathUtils.clamp(bossX + 8, -72, 72), THREE.MathUtils.clamp(bossZ - 9, -128, -60)],
     ],
     speed: 2.65,
     chaseSpeed: 6.3,
@@ -1559,24 +1706,46 @@ export function createVillageEnemies(scene, world) {
 
   enemies.push(wifeBoss);
 
-  // Acechadores cuadrúpedos en el bosque (caminan rápido, cruzan a la vista y raptan lejos a la presa)
+  // Bruja hechicera también presente en Villagorgona (mortal; transforma en perro por 1 minuto)
+  const witchPatrol = [
+    [THREE.MathUtils.clamp(bossX * 0.45 + 18, -68, 68), -62],
+    [THREE.MathUtils.clamp(bossX * 0.45 - 18, -68, 68), -62],
+    [THREE.MathUtils.clamp(bossX * 0.5 - 16, -68, 68), -90],
+    [THREE.MathUtils.clamp(bossX * 0.5 + 16, -68, 68), -90],
+  ];
+  const villageWitch = new EnemyAgent(scene, world, {
+    id: 'witch-village',
+    isBoss: false,
+    modelKey: 'witch',
+    patrolPoints: witchPatrol,
+    speed: 2.65,
+    chaseSpeed: 5.95,
+    damage: 22,
+  });
+  villageWitch.immortal = false;
+  enemies.push(villageWitch);
+
+  // Acechadores cuadrúpedos en el bosque (patrullan los caminos y bifurcaciones autogeneradas)
+  const spine = FOREST_TRAILS[0] || [[0, 280], [0, 260], [34, 232], [-28, 198], [42, 162], [-36, 126], [28, 92], [-26, 60], [0, 34]];
+  const branchA = FOREST_TRAILS[1]?.[1] || spine[2] || [0, 210];
+  const branchB = FOREST_TRAILS[2]?.[1] || spine[4] || [0, 145];
   const quadPatrols = [
     {
       id: 'quad-forest-south',
       points: [
-        [-28, 198],
-        [-74, 172],
-        [42, 162],
-        [34, 232],
+        spine[3] || [-20, 198],
+        branchA,
+        spine[4] || [24, 162],
+        spine[2] || [22, 232],
       ],
     },
     {
       id: 'quad-forest-north',
       points: [
-        [-36, 126],
-        [28, 92],
-        [-26, 60],
-        [42, 162],
+        spine[5] || [-24, 126],
+        spine[6] || [22, 92],
+        spine[7] || [-20, 60],
+        branchB,
       ],
     },
   ];
@@ -1589,6 +1758,40 @@ export function createVillageEnemies(scene, world) {
         patrolPoints: qp.points,
         speed: 4.8,
         chaseSpeed: 9.4,
+        damage: 24,
+      })
+    );
+  }
+
+  // En modo Luna Llena aparecen más monstruos patrullando (guerreros y un acechador extra)
+  if (world?.fullMoon) {
+    const moonPatrols = [
+      { id: 'w-moon-1', points: [[trailZ(165) - 8, 165], [trailZ(165) + 8, 165], [trailZ(140), 140]] },
+      { id: 'w-moon-2', points: [[-36, 12], [36, 12], [24, -18], [-24, -18]] },
+      { id: 'w-moon-3', points: [[-54, -64], [54, -64], [42, -96], [-42, -96]] },
+      { id: 'w-moon-4', points: [[trailZ(90) - 6, 90], [trailZ(90) + 6, 90], [0, 38]] },
+    ];
+    moonPatrols.forEach((mp, idx) => {
+      enemies.push(
+        new EnemyAgent(scene, world, {
+          id: mp.id,
+          isBoss: false,
+          modelKey: warriorKeys[(idx + 1) % warriorKeys.length],
+          patrolPoints: mp.points,
+          speed: 2.55,
+          chaseSpeed: 5.9,
+          damage: 16,
+        })
+      );
+    });
+    enemies.push(
+      new EnemyAgent(scene, world, {
+        id: 'quad-moon-1',
+        isBoss: false,
+        modelKey: 'quadruped',
+        patrolPoints: [branchB, spine[3] || [-20, 198], [0, 110], branchA],
+        speed: 5.0,
+        chaseSpeed: 9.7,
         damage: 24,
       })
     );
@@ -1646,19 +1849,55 @@ export function spawnDemonReinforcements(scene, world, playerPos, lookDir, count
     _demonPoolScene = scene;
   }
   const valid = [];
-  // Generar puntos en anillo alrededor de la posición actual (24..40m), nunca justo enfrente
-  for (let attempt = 0; attempt < count * 5 && valid.length < count; attempt++) {
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 24 + Math.random() * 16;
-    const cx = THREE.MathUtils.clamp(playerPos.x + Math.cos(angle) * dist, WORLD_BOUNDS.minX + 6, WORLD_BOUNDS.maxX - 6);
-    const cz = THREE.MathUtils.clamp(playerPos.z + Math.sin(angle) * dist, WORLD_BOUNDS.minZ + 6, WORLD_BOUNDS.maxZ - 8);
+  const colliders = world?.colliders || [];
+  const isAcceptableSpawn = (cx, cz) => {
     const dx = cx - playerPos.x;
     const dz = cz - playerPos.z;
     const d = Math.hypot(dx, dz);
-    if (d < 21) continue;
+    if (d < 17 || d > 48) return false;
     const dot = (dx / d) * lookDir.x + (dz / d) * lookDir.z;
-    if (dot > 0.35 && d < 36) continue;
-    valid.push([cx, cz]);
+    if (dot > 0.45 && d < 32) return false;
+    if (!world?.isMazeLevel && cz > 42 && distToTrailNetwork(cx, cz) > 5.5) return false;
+    return isWalkablePoint(cx, cz, colliders);
+  };
+
+  // 1. Priorizar nodos/segmentos transitables de los senderos para que no nazcan atrapados en árboles
+  if (!world?.isMazeLevel) {
+    const trailCandidates = [];
+    for (const poly of FOREST_TRAILS) {
+      for (let i = 0; i < poly.length - 1; i++) {
+        const [x1, z1] = poly[i];
+        const [x2, z2] = poly[i + 1];
+        for (const t of [0.2, 0.5, 0.8]) {
+          const tx = x1 + (x2 - x1) * t + (Math.random() - 0.5) * 3.0;
+          const tz = z1 + (z2 - z1) * t + (Math.random() - 0.5) * 3.0;
+          trailCandidates.push([tx, tz]);
+        }
+      }
+    }
+    trailCandidates.sort(() => Math.random() - 0.5);
+    for (const [cx, cz] of trailCandidates) {
+      if (valid.length >= count) break;
+      if (isAcceptableSpawn(cx, cz)) valid.push([cx, cz]);
+    }
+  }
+
+  // 2. Completar en anillo alrededor en zonas abiertas/transitables
+  for (let attempt = 0; attempt < count * 10 && valid.length < count; attempt++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 22 + Math.random() * 18;
+    const cx = THREE.MathUtils.clamp(playerPos.x + Math.cos(angle) * dist, WORLD_BOUNDS.minX + 6, WORLD_BOUNDS.maxX - 6);
+    const cz = THREE.MathUtils.clamp(playerPos.z + Math.sin(angle) * dist, WORLD_BOUNDS.minZ + 6, WORLD_BOUNDS.maxZ - 8);
+    if (isAcceptableSpawn(cx, cz)) {
+      valid.push([cx, cz]);
+    }
+  }
+
+  // Respaldo: si aún faltaran, usar el nodo caminable más cercano en la plaza o sendero
+  if (valid.length === 0) {
+    const fallback = getNearestForestTrailPoint(playerPos.x + 18, Math.max(20, playerPos.z - 22), playerPos);
+    const safe = findNearestWalkablePoint(fallback.x, fallback.z, colliders, 8) || fallback;
+    valid.push([safe.x, safe.z]);
   }
 
   const spawned = [];

@@ -655,41 +655,62 @@ class SoundSystem {
     const out = this.getOutputNode();
     const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
 
-    // Ruido seco de disparo automático con supresor
-    const bufLen = Math.floor(ctx.sampleRate * 0.085);
+    // 1. Crack supersónico + golpe de cámara de gas táctico (multi-banda + compresor)
+    const dur = 0.145;
+    const bufLen = Math.floor(ctx.sampleRate * dur);
     const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < bufLen; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.26));
+      const env = i < 40 ? i / 40 : Math.exp(-(i - 40) / (bufLen * 0.22));
+      data[i] = (Math.random() * 2 - 1) * env;
     }
     const noise = ctx.createBufferSource();
     noise.buffer = buf;
 
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1150, now);
-    filter.Q.setValueAtTime(0.9, now);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(1750, now);
+    hp.frequency.exponentialRampToValueAtTime(480, now + dur);
+    hp.Q.value = 0.85;
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.ratio.value = 8;
 
     const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(0.45, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    nGain.gain.setValueAtTime(0.68, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
-    noise.connect(filter);
-    filter.connect(nGain);
-    nGain.connect(dest);
+    noise.connect(hp);
+    hp.connect(nGain);
+    nGain.connect(comp);
+    comp.connect(dest);
     noise.start(now);
 
-    const osc = ctx.createOscillator();
-    const oGain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(195, now);
-    osc.frequency.exponentialRampToValueAtTime(52, now + 0.075);
-    oGain.gain.setValueAtTime(0.32, now);
-    oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    osc.connect(oGain);
-    oGain.connect(dest);
-    osc.start(now);
-    osc.stop(now + 0.085);
+    // 2. Golpe grave de cerrojo + resonancia metálica
+    const bodyOsc = ctx.createOscillator();
+    const bodyGain = ctx.createGain();
+    bodyOsc.type = 'sawtooth';
+    bodyOsc.frequency.setValueAtTime(240, now);
+    bodyOsc.frequency.exponentialRampToValueAtTime(46, now + 0.095);
+    bodyGain.gain.setValueAtTime(0.38, now);
+    bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    bodyOsc.connect(bodyGain);
+    bodyGain.connect(comp);
+    bodyOsc.start(now);
+    bodyOsc.stop(now + 0.105);
+
+    const mechOsc = ctx.createOscillator();
+    const mechGain = ctx.createGain();
+    mechOsc.type = 'triangle';
+    mechOsc.frequency.setValueAtTime(3200, now + 0.025);
+    mechOsc.frequency.exponentialRampToValueAtTime(980, now + 0.065);
+    mechGain.gain.setValueAtTime(0.11, now + 0.025);
+    mechGain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    mechOsc.connect(mechGain);
+    mechGain.connect(dest);
+    mechOsc.start(now + 0.025);
+    mechOsc.stop(now + 0.075);
   }
 
   playVskReload(pos = null) {
@@ -703,18 +724,84 @@ class SoundSystem {
     }, 320);
   }
 
+  playBowShot(worldPos = null) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const out = this.getOutputNode();
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
+
+    // 1. Chasquido de madera/cuerda + resonancia grave de arco tenso
+    const woodOsc = ctx.createOscillator();
+    const woodGain = ctx.createGain();
+    woodOsc.type = 'triangle';
+    woodOsc.frequency.setValueAtTime(265, now);
+    woodOsc.frequency.exponentialRampToValueAtTime(72, now + 0.19);
+    woodGain.gain.setValueAtTime(0.34, now);
+    woodGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    woodOsc.connect(woodGain);
+    woodGain.connect(dest);
+    woodOsc.start(now);
+    woodOsc.stop(now + 0.21);
+
+    const twangOsc = ctx.createOscillator();
+    const twangGain = ctx.createGain();
+    twangOsc.type = 'sine';
+    twangOsc.frequency.setValueAtTime(145, now + 0.01);
+    twangOsc.frequency.exponentialRampToValueAtTime(92, now + 0.26);
+    twangGain.gain.setValueAtTime(0.22, now + 0.01);
+    twangGain.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
+    twangOsc.connect(twangGain);
+    twangGain.connect(dest);
+    twangOsc.start(now + 0.01);
+    twangOsc.stop(now + 0.28);
+
+    // 2. Corte agudo de plumas y aire de la flecha
+    const dur = 0.17;
+    const bufLen = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.34));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2800, now);
+    bp.frequency.exponentialRampToValueAtTime(780, now + dur);
+    bp.Q.value = 1.9;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.32, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(dest);
+    noise.start(now);
+  }
+
+  playRouletteTick(freq = 640) {
+    this.playTone({ freq, endFreq: freq * 0.82, duration: 0.04, type: 'triangle', gain: 0.1 });
+  }
+
+  playRouletteWin() {
+    [523.25, 659.25, 783.99].forEach((f, idx) => {
+      setTimeout(() => this.playTone({ freq: f, duration: 0.18, type: 'triangle', gain: 0.14 }), idx * 75);
+    });
+  }
+
   playDemonRoar(cooldownSec = 1.5, pos = null) {
-    if (!this.isChannelAvailable('demon_voice')) return false;
+    if (!this.isChannelAvailable('demon_roar')) return false;
     const keys = ['demon_roar', 'demon_roar_2', 'demon_roar_3', 'demon_growl_2', 'demon_giant_roar'];
     const pick = keys[Math.floor(Math.random() * keys.length)];
     const now = performance.now() / 1000;
-    this.channelCooldowns.set('demon_voice', now + Math.max(1.2, cooldownSec));
-    return this.playSfx(pick, 0.85, cooldownSec, pos);
+    this.channelCooldowns.set('demon_roar', now + Math.max(1.8, cooldownSec));
+    return this.playSfx(pick, 0.8, cooldownSec, pos);
   }
 
-  playDemonTaunt(kind, pos, { prob = 0.34, minInterval = 8.5, clipCooldown = 26, maxDistance = 26 } = {}) {
+  playDemonTaunt(kind, pos, { prob = 0.65, minInterval = 4.5, clipCooldown = 12, maxDistance = 36 } = {}) {
     if (this.muted || !pos) return false;
-    if (!this.isChannelAvailable('demon_voice')) return false;
+    if (!this.isChannelAvailable('demon_taunt')) return false;
     if (Math.random() > prob) return false;
 
     const pools = {
@@ -740,7 +827,7 @@ class SoundSystem {
 
     this.voiceCooldowns.set(pick, now);
     this.lastDemonClipKey = pick;
-    this.channelCooldowns.set('demon_voice', now + minInterval);
+    this.channelCooldowns.set('demon_taunt', now + minInterval);
 
     if (!this.suppressNetBroadcast) {
       this.emitNetSound({
@@ -748,19 +835,19 @@ class SoundSystem {
         key: pick,
         url,
         pos,
-        volume: 0.95,
-        refDistance: 4,
+        volume: 1.05,
+        refDistance: 6,
         maxDistance,
-        channel: 'demon_voice',
+        channel: 'demon_taunt',
         channelCooldownSec: minInterval,
       });
     }
 
     return this.playSpatialUrl(url, pos, {
-      volume: 0.95,
-      refDistance: 4,
+      volume: 1.05,
+      refDistance: 6,
       maxDistance,
-      channel: 'demon_voice',
+      channel: 'demon_taunt',
       channelCooldownSec: minInterval,
     });
   }
@@ -908,15 +995,19 @@ class SoundSystem {
   }
 
   playDogBark(worldPos = null) {
+    if (this.muted) return;
+    const maxDist = 24;
+    if (worldPos && !this.isWithinListenerRange(worldPos, maxDist)) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const out = this.getOutputNode();
-    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
+    const dest = worldPos ? this.createSpatialPanner(worldPos, maxDist) : out;
+    if (!dest) return;
 
-    // Doble ladrido corto ("¡Guau, guau!")
+    // Doble ladrido corto ("¡Guau, guau!") con formante vocal y soplo de aire
     for (let i = 0; i < 2; i++) {
-      const t = now + i * 0.19;
+      const t = now + i * 0.2;
       const osc = ctx.createOscillator();
       const osc2 = ctx.createOscillator();
       const filter = ctx.createBiquadFilter();
@@ -924,18 +1015,19 @@ class SoundSystem {
 
       osc.type = 'sawtooth';
       osc2.type = 'triangle';
-      osc.frequency.setValueAtTime(240 + i * 25, t);
-      osc.frequency.exponentialRampToValueAtTime(115, t + 0.13);
-      osc2.frequency.setValueAtTime(420 + i * 35, t);
-      osc2.frequency.exponentialRampToValueAtTime(175, t + 0.13);
+      osc.frequency.setValueAtTime(255 + i * 28, t);
+      osc.frequency.exponentialRampToValueAtTime(108, t + 0.14);
+      osc2.frequency.setValueAtTime(450 + i * 38, t);
+      osc2.frequency.exponentialRampToValueAtTime(170, t + 0.14);
 
       filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(680, t);
-      filter.Q.setValueAtTime(2.2, t);
+      filter.frequency.setValueAtTime(720, t);
+      filter.frequency.exponentialRampToValueAtTime(420, t + 0.14);
+      filter.Q.setValueAtTime(2.0, t);
 
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.exponentialRampToValueAtTime(0.32, t + 0.025);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      gain.gain.exponentialRampToValueAtTime(0.38, t + 0.022);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
 
       osc.connect(filter);
       osc2.connect(filter);
@@ -943,8 +1035,8 @@ class SoundSystem {
       gain.connect(dest);
       osc.start(t);
       osc2.start(t);
-      osc.stop(t + 0.16);
-      osc2.stop(t + 0.16);
+      osc.stop(t + 0.17);
+      osc2.stop(t + 0.17);
     }
   }
 
@@ -1160,6 +1252,16 @@ class SoundSystem {
     return true;
   }
 
+  playLiquidSplash(worldPos = null) {
+    if (this.muted) return;
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'liquid_splash', pos: worldPos });
+    }
+    if (worldPos && !this.isWithinListenerRange(worldPos, 32)) return;
+    this.playFilteredNoise({ duration: 0.28, freqStart: 1350, freqEnd: 320, q: 2.0, gain: 0.24, delay: 0, worldPos, maxDistance: 32 });
+    this.playFilteredNoise({ duration: 0.35, freqStart: 780, freqEnd: 210, q: 3.5, gain: 0.16, delay: 0.08, worldPos, maxDistance: 32 });
+  }
+
   /**
    * Acorde resonante sagrado + chillido de dolor cuando el Crucifijo ahuyenta al cuadrúpedo.
    */
@@ -1255,6 +1357,9 @@ class SoundSystem {
           break;
         case 'witch_spell':
           this.playWitchSpell(Boolean(ev.isTransform), ev.pos || null);
+          break;
+        case 'liquid_splash':
+          this.playLiquidSplash(ev.pos || null);
           break;
         case 'quad_stalk':
           this.playQuadrupedStalk(ev.pos || null);

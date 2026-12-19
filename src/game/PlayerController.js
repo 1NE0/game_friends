@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
 import { getTerrainHeight, WORLD_BOUNDS } from '../world/WorldBuilder.js';
-import { attachShotgunToGroup, updateCharacterAnimation, updateGroupGunTransform } from './AnimationHelper.js';
+import {
+  attachBowToGroup,
+  attachShotgunToGroup,
+  updateCharacterAnimation,
+  updateGroupBowTransform,
+  updateGroupGunTransform,
+} from './AnimationHelper.js';
 import { soundSystem } from '../core/SoundSystem.js';
 import { createCrucifixMesh } from '../core/ProceduralModels.js';
 
@@ -29,7 +35,7 @@ export function getColliderGrid(colliders) {
   return entry.map;
 }
 
-export function resolveCircleCollisions(pos, radius, colliders) {
+export function resolveCircleCollisions(pos, radius, colliders, bounds = WORLD_BOUNDS) {
   const grid = getColliderGrid(colliders);
   const cx = Math.floor(pos.x / GRID_CELL);
   const cz = Math.floor(pos.z / GRID_CELL);
@@ -52,8 +58,9 @@ export function resolveCircleCollisions(pos, radius, colliders) {
       }
     }
   }
-  pos.x = THREE.MathUtils.clamp(pos.x, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
-  pos.z = THREE.MathUtils.clamp(pos.z, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+  const b = bounds || WORLD_BOUNDS;
+  pos.x = THREE.MathUtils.clamp(pos.x, b.minX + radius, b.maxX - radius);
+  pos.z = THREE.MathUtils.clamp(pos.z, b.minZ + radius, b.maxZ - radius);
 }
 
 export class PlayerController {
@@ -67,6 +74,7 @@ export class PlayerController {
     this.group = this.instance.group;
     this.scene.add(this.group);
     this.thirdPersonGunData = attachShotgunToGroup(this.group, modelRegistry);
+    this.thirdPersonBowData = attachBowToGroup(this.group);
 
     this.rightHandBone = null;
     this.group.traverse((obj) => {
@@ -103,6 +111,11 @@ export class PlayerController {
     this.vskShootTimer = 0;
     this.vskReloadTimer = 0;
     this.vskActiveClipKey = null;
+    this.hasBow = false;
+    this.bowArrows = 0;
+    this.bowCooldown = 0;
+    this.bowShootTimer = 0;
+    this.bowActiveClipKey = null;
     this.hasCrucifix = false;
     this.crucifixUses = 0;
     this.maxCrucifixUses = 3;
@@ -110,7 +123,7 @@ export class PlayerController {
     this.crucifixBurnTimer = 0;
     this.crucifixBurnCooldown = 0;
     this.hotbar = [null, null, null, null, null];
-    this.backpack = new Array(10).fill(null);
+    this.backpack = new Array(12).fill(null);
     this.activeSlot = 0;
     this.crouching = false;
     this.sprinting = false;
@@ -133,6 +146,13 @@ export class PlayerController {
       this.vskInst.group.rotation.set(0, 0, 0);
       this.vskInst.group.visible = false;
       this.camera.add(this.vskInst.group);
+    }
+    this.bowInst = modelRegistry.hasCustomModel('bowView') ? modelRegistry.spawn('bowView') : null;
+    if (this.bowInst) {
+      this.bowInst.group.position.set(0.14, -0.24, -0.34);
+      this.bowInst.group.rotation.set(0, Math.PI, 0);
+      this.bowInst.group.visible = false;
+      this.camera.add(this.bowInst.group);
     }
     this.muzzleFlash = new THREE.PointLight(0xffb347, 0, 18, 1.5);
     this.muzzleFlash.position.set(0.03, -0.14, -0.85);
@@ -182,9 +202,12 @@ export class PlayerController {
     this.barkTimer = 0;
     this.isDog = false;
     this.dogTimer = 0;
+    this.distortionTimer = 0;
     this.humanInstance = this.instance;
     this.carryingFriend = false;
     this.abductedBy = null;
+    this.downed = false;
+    this._preDownedFirstPerson = true;
     this.dead = false;
     this.exhausted = false;
     this.velocity = new THREE.Vector3();
@@ -218,7 +241,7 @@ export class PlayerController {
         this.firstPerson = !this.firstPerson;
         this.group.visible = !this.firstPerson;
       }
-      if (e.code === 'KeyL') {
+      if (e.code === 'KeyL' && !this.isDog) {
         this.flashlightOn = !this.flashlightOn;
         this.flashlight.intensity = this.flashlightOn ? 24 : 0;
       }
@@ -292,6 +315,7 @@ export class PlayerController {
       this.group.visible = !this.firstPerson;
       this.scene.add(this.group);
       this.thirdPersonGunData = attachShotgunToGroup(this.group, modelRegistry);
+      this.thirdPersonBowData = attachBowToGroup(this.group);
       this.modelKey = modelKey;
       this.rightHandBone = null;
       this.group.traverse((obj) => {
@@ -303,7 +327,7 @@ export class PlayerController {
   }
 
   transformToDog(duration = 18) {
-    if (this.dead) return;
+    if (this.dead || this.downed) return;
     if (!this.isDog) {
       this.humanInstance = this.instance;
       const dogInst = modelRegistry.spawn('dog');
@@ -318,6 +342,9 @@ export class PlayerController {
     this.isDog = true;
     this.dogTimer = Math.max(this.dogTimer, duration);
     this.carryingFriend = false;
+    this.shotgunReloadTimer = 0;
+    this.vskReloadTimer = 0;
+    this.flashlight.intensity = 0;
     this.onTransformDog?.(duration);
   }
 
@@ -333,11 +360,17 @@ export class PlayerController {
       this.group.visible = !this.firstPerson;
       this.scene.add(this.group);
     }
+    this.flashlight.intensity = this.flashlightOn ? 24 : 0;
     this.onRestoreHuman?.();
   }
 
+  triggerDistortion(duration = 9.0) {
+    if (this.dead || this.downed) return;
+    this.distortionTimer = Math.max(this.distortionTimer, duration);
+  }
+
   triggerBark() {
-    if (!this.isDog || this.dead) return false;
+    if (!this.isDog || this.dead || this.downed) return false;
     this.barkTimer = 0.55;
     soundSystem.playDogBark();
     return true;
@@ -369,6 +402,12 @@ export class PlayerController {
     this.vskShootTimer = 0;
     this.vskReloadTimer = 0;
     this.vskActiveClipKey = null;
+    this.hasBow = false;
+    this.bowArrows = 0;
+    this.bowCooldown = 0;
+    this.bowShootTimer = 0;
+    this.bowActiveClipKey = null;
+    if (this.bowInst) this.bowInst.group.visible = false;
     this.hasCrucifix = false;
     this.crucifixUses = 0;
     this.crucifixThrustTimer = 0;
@@ -384,7 +423,7 @@ export class PlayerController {
       this.crucifixLight.color.setHex(0xfacc15);
     }
     this.hotbar = [null, null, null, null, null];
-    this.backpack = new Array(10).fill(null);
+    this.backpack = new Array(12).fill(null);
     this.activeSlot = 0;
     this.crouching = false;
     this.sprinting = false;
@@ -401,9 +440,12 @@ export class PlayerController {
     this.barkTimer = 0;
     this.isDog = false;
     this.dogTimer = 0;
+    this.distortionTimer = 0;
     this.humanInstance = this.instance;
     this.carryingFriend = false;
     this.abductedBy = null;
+    this.downed = false;
+    this._preDownedFirstPerson = true;
     this.dead = false;
     this.exhausted = false;
     this.velocity.set(0, 0, 0);
@@ -415,11 +457,46 @@ export class PlayerController {
   }
 
   takeDamage(amount) {
-    if (this.invulnTimer > 0) return false;
+    if (this.dead || this.downed || this.invulnTimer > 0) return false;
     this.health = Math.max(0, this.health - amount);
     this.invulnTimer = 0.75;
     soundSystem.playHit();
     return true;
+  }
+
+  enterDowned() {
+    if (this.downed || this.dead) return;
+    if (this.isDog) this.restoreHuman();
+    this.downed = true;
+    this.health = 0;
+    this.carryingFriend = false;
+    this.crouching = false;
+    this.sprinting = false;
+    this.shotgunReloadTimer = 0;
+    this.vskReloadTimer = 0;
+    this.bowShootTimer = 0;
+    this.velocity.set(0, 0, 0);
+    this._preDownedFirstPerson = this.firstPerson;
+    this.firstPerson = false;
+    this.group.visible = true;
+    this.flashlight.intensity = 0;
+    if (this.shotgunInst) this.shotgunInst.group.visible = false;
+    if (this.vskInst) this.vskInst.group.visible = false;
+    if (this.bowInst) this.bowInst.group.visible = false;
+    if (this.crucifixView) this.crucifixView.visible = false;
+    if (this.thirdPersonGunData?.wrapper) this.thirdPersonGunData.wrapper.visible = false;
+    if (this.thirdPersonBowData?.wrapper) this.thirdPersonBowData.wrapper.visible = false;
+  }
+
+  revive(hp = 45) {
+    if (!this.downed || this.dead) return;
+    this.downed = false;
+    this.health = hp;
+    this.invulnTimer = 2.2;
+    this.firstPerson = this._preDownedFirstPerson ?? true;
+    this.group.visible = !this.firstPerson;
+    this.flashlight.intensity = this.flashlightOn ? 24 : 0;
+    soundSystem.playPickup();
   }
 
   getRightHandWorldPosition() {
@@ -436,7 +513,7 @@ export class PlayerController {
   }
 
   triggerThrow() {
-    if (this.dead || this.throwTimer > 0 || this.carryingFriend || this.rocks <= 0) return 0;
+    if (this.dead || this.downed || this.isDog || this.throwTimer > 0 || this.carryingFriend || this.rocks <= 0) return 0;
     this.rocks--;
     const clipDur = this.instance.actions['throw']?.getClip()?.duration ?? 1.25;
     const playDur = clipDur / 1.25;
@@ -461,13 +538,27 @@ export class PlayerController {
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     if (this.throwTimer > 0) this.throwTimer = Math.max(0, this.throwTimer - dt);
     if (this.barkTimer > 0) this.barkTimer = Math.max(0, this.barkTimer - dt);
+    if (this.distortionTimer > 0) this.distortionTimer = Math.max(0, this.distortionTimer - dt);
     if (this.isDog) {
       this.dogTimer = Math.max(0, this.dogTimer - dt);
       if (this.dogTimer <= 0) this.restoreHuman();
     }
 
-    if (this.dead) {
+    if (this.dead || this.downed) {
+      this.velocity.set(0, 0, 0);
+      this.noiseLevel = 0;
+      this.noiseRadius = 0.4;
+      this.flashlight.intensity = 0;
+      this.position.y = getTerrainHeight(this.position.x, this.position.z);
+      this.group.position.copy(this.position);
+      this.currentAnimState = 'death';
       updateCharacterAnimation(this.instance, { state: 'death', time: this.animTime, dt });
+      this.updateShotgunView(dt);
+      this.updateVskView(dt, false);
+      this.updateBowView(dt);
+      this.updateCrucifixView(dt, false);
+      if (this.thirdPersonGunData?.wrapper) this.thirdPersonGunData.wrapper.visible = false;
+      if (this.thirdPersonBowData?.wrapper) this.thirdPersonBowData.wrapper.visible = false;
       this.updateCamera(dt);
       return;
     }
@@ -550,6 +641,7 @@ export class PlayerController {
 
     const equipped = this.getEquippedItem();
     const hasGunOut = !this.isDog && ((this.hasShotgun && equipped === 'shotgun') || (this.hasVsk && equipped === 'vsk'));
+    const hasBowOut = !this.isDog && this.hasBow && equipped === 'bow';
     const forwardInput = isMoving ? move.dot(forward) : 0;
     const forwardVel = this.velocity.dot(forward);
     const movingBackward = isMoving ? forwardInput < -0.1 : forwardVel < -0.35;
@@ -557,10 +649,10 @@ export class PlayerController {
     const speedNow = this.velocity.length();
     if (speedNow > 0.08) {
       this.position.addScaledVector(this.velocity, dt);
-      resolveCircleCollisions(this.position, this.radius, this.world.colliders);
+      resolveCircleCollisions(this.position, this.radius, this.world.colliders, this.world.bounds);
 
       // En 1ª persona, con arma, cargando o retrocediendo mantenemos el frente hacia donde mira el jugador
-      const keepLookFacing = this.firstPerson || this.carryingFriend || hasGunOut || movingBackward;
+      const keepLookFacing = this.firstPerson || this.carryingFriend || hasGunOut || hasBowOut || movingBackward;
       const targetAngle = keepLookFacing
         ? this.yaw + Math.PI
         : Math.atan2(this.velocity.x, this.velocity.z);
@@ -635,6 +727,7 @@ export class PlayerController {
     else if (this.carryingFriend) animState = isMoving ? (movingBackward ? 'carryRunBack' : 'carryRun') : 'carryIdle';
     else if (hasGunOut && (this.shotgunShootTimer > 0 || this.vskShootTimer > 0)) animState = 'gunplay';
     else if (hasGunOut) animState = isMoving ? (movingBackward ? 'runGunBack' : 'runGun') : 'gunIdle';
+    else if (hasBowOut) animState = this.bowShootTimer > 0 ? 'gunplay' : (isMoving ? 'runGun' : 'gunIdle');
     else if (this.crouching) animState = isMoving ? (movingBackward ? 'crouchWalkBack' : 'crouchWalk') : 'crouch';
     else if (this.sprinting) animState = movingBackward ? 'runBack' : 'run';
     else if (isMoving) animState = movingBackward ? 'walkBack' : 'walk';
@@ -642,13 +735,20 @@ export class PlayerController {
     updateCharacterAnimation(this.instance, { state: animState, time: this.animTime, dt });
     this.currentAnimState = animState;
     if (this.thirdPersonGunData?.wrapper) {
-      this.thirdPersonGunData.wrapper.visible = !this.firstPerson && !this.isDog && hasGunOut && !this.carryingFriend && !this.dead;
+      this.thirdPersonGunData.wrapper.visible = !this.firstPerson && !this.isDog && hasGunOut && !this.carryingFriend && !this.dead && !this.downed;
       if (this.thirdPersonGunData.wrapper.visible) {
         updateGroupGunTransform(this.group, this.thirdPersonGunData);
       }
     }
+    if (this.thirdPersonBowData?.wrapper) {
+      this.thirdPersonBowData.wrapper.visible = !this.firstPerson && !this.isDog && hasBowOut && !this.carryingFriend && !this.dead && !this.downed;
+      if (this.thirdPersonBowData.wrapper.visible) {
+        updateGroupBowTransform(this.group, this.thirdPersonBowData);
+      }
+    }
     this.updateShotgunView(dt);
     this.updateVskView(dt, isMoving);
+    this.updateBowView(dt);
     this.updateCrucifixView(dt, isMoving);
     this.updateCamera(dt);
   }
@@ -661,6 +761,7 @@ export class PlayerController {
     return Boolean(
       !this.isDog &&
       !this.dead &&
+      !this.downed &&
       this.hasCrucifix &&
       this.crucifixUses > 0 &&
       this.crucifixBurnTimer <= 0 &&
@@ -833,7 +934,7 @@ export class PlayerController {
     }
     if (!this.shotgunInst) return;
 
-    const show = !this.isDog && this.firstPerson && this.hasShotgun && this.getEquippedItem() === 'shotgun' && !this.carryingFriend && !this.dead;
+    const show = !this.isDog && this.firstPerson && this.hasShotgun && this.getEquippedItem() === 'shotgun' && !this.carryingFriend && !this.dead && !this.downed;
     this.shotgunInst.group.visible = show;
     if (!show) {
       if (this.shotgunReloadTimer > 0) this.shotgunInst.mixer?.update(dt);
@@ -920,7 +1021,7 @@ export class PlayerController {
     }
     if (!this.vskInst) return;
 
-    const show = !this.isDog && this.firstPerson && this.hasVsk && this.getEquippedItem() === 'vsk' && !this.carryingFriend && !this.dead;
+    const show = !this.isDog && this.firstPerson && this.hasVsk && this.getEquippedItem() === 'vsk' && !this.carryingFriend && !this.dead && !this.downed;
     this.vskInst.group.visible = show;
     if (!show) {
       if (this.vskReloadTimer > 0) this.vskInst.mixer?.update(dt);
@@ -959,15 +1060,67 @@ export class PlayerController {
     }
   }
 
+  triggerBowAnim() {
+    this.bowCooldown = 0.82;
+    this.bowShootTimer = 0.65;
+    const shootAct = this.bowInst?.actions.shoot;
+    if (this.bowInst?.mixer && shootAct) {
+      Object.entries(this.bowInst.actions).forEach(([k, act]) => {
+        if (k !== 'shoot') act.stop();
+      });
+      const clipDur = Math.max(0.2, shootAct.getClip().duration || 1.0);
+      shootAct.enabled = true;
+      shootAct.stopFading();
+      shootAct.reset();
+      shootAct.setEffectiveWeight(1);
+      shootAct.setEffectiveTimeScale(clipDur / 0.65);
+      shootAct.setLoop(THREE.LoopOnce, 1);
+      shootAct.clampWhenFinished = true;
+      shootAct.play();
+      this.bowActiveClipKey = 'shoot';
+    }
+  }
+
+  updateBowView(dt) {
+    if (this.bowCooldown > 0) this.bowCooldown = Math.max(0, this.bowCooldown - dt);
+    if (this.bowShootTimer > 0) this.bowShootTimer = Math.max(0, this.bowShootTimer - dt);
+    if (!this.bowInst) return;
+
+    const show = !this.isDog && this.firstPerson && this.hasBow && this.getEquippedItem() === 'bow' && !this.carryingFriend && !this.dead && !this.downed;
+    this.bowInst.group.visible = show;
+    if (!show) return;
+
+    if (this.bowShootTimer <= 0) {
+      const idleAct = this.bowInst.actions.idle;
+      if (idleAct && (this.bowActiveClipKey !== 'idle' || !idleAct.isRunning())) {
+        Object.entries(this.bowInst.actions).forEach(([k, act]) => {
+          if (k !== 'idle') act.fadeOut(0.14);
+        });
+        idleAct.enabled = true;
+        idleAct.stopFading();
+        idleAct.reset().setEffectiveWeight(1).setEffectiveTimeScale(0.75).setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.14).play();
+        this.bowActiveClipKey = 'idle';
+      }
+    }
+    this.bowInst.mixer?.update(dt);
+  }
+
   updateCamera(dt) {
-    // FOV dinámico profesional (sigilo, caminar, correr)
-    const targetFov = this.firstPerson
+    // FOV dinámico profesional (sigilo, caminar, correr) + onda por líquido distorsionador
+    const baseFov = this.firstPerson
       ? (this.sprinting ? 75 : this.crouching ? 63 : 68)
       : (this.sprinting ? 72 : this.crouching ? 61 : 65);
+    const distFactor = this.distortionTimer > 0 ? Math.min(1, this.distortionTimer / 2.0) : 0;
+    const targetFov = baseFov + (distFactor > 0 ? Math.sin(this.animTime * 4.4) * 9.5 * distFactor : 0);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, dt >= 1 ? 1 : 1 - Math.exp(-7 * dt));
       this.camera.updateProjectionMatrix();
     }
+
+    const swayYaw = distFactor > 0 ? Math.sin(this.animTime * 2.7) * 0.055 * distFactor : 0;
+    const swayPitch = distFactor > 0 ? Math.cos(this.animTime * 3.5) * 0.045 * distFactor : 0;
+    const effYaw = this.yaw + swayYaw;
+    const effPitch = THREE.MathUtils.clamp(this.pitch + swayPitch, -1.25, 1.25);
 
     if (this.firstPerson) {
       const targetEye = this.isDog ? (this.crouching ? 0.52 : 0.72) : (this.crouching ? 1.08 : 1.62);
@@ -981,11 +1134,14 @@ export class PlayerController {
 
       this.camera.position.set(this.position.x, this.position.y + this.eyeHeightSmooth + bobY, this.position.z);
       const lookDir = new THREE.Vector3(
-        -Math.sin(this.yaw) * Math.cos(this.pitch),
-        -Math.sin(this.pitch),
-        -Math.cos(this.yaw) * Math.cos(this.pitch)
+        -Math.sin(effYaw) * Math.cos(effPitch),
+        -Math.sin(effPitch),
+        -Math.cos(effYaw) * Math.cos(effPitch)
       );
       this.camera.lookAt(this.camera.position.clone().add(lookDir));
+      if (distFactor > 0) {
+        this.camera.rotateZ(Math.sin(this.animTime * 3.2) * 0.095 * distFactor);
+      }
 
       // Actualizar linterna desde el hombro/mano hacia donde mira la cámara
       this.flashlight.position.set(
@@ -997,10 +1153,10 @@ export class PlayerController {
       return;
     }
 
-    // Tercera persona estilo hombro (over-the-shoulder) con amortiguación exponencial
-    const dist = this.insideHut ? Math.min(this.cameraDistance, 3.4) : this.cameraDistance;
-    const height = this.crouching ? 1.58 : this.insideHut ? 1.85 : 2.05;
-    const shoulder = this.insideHut ? 0.28 : 0.48;
+    // Tercera persona estilo hombro (over-the-shoulder) o vista caído con amortiguación exponencial
+    const dist = this.downed ? 3.2 : (this.insideHut ? Math.min(this.cameraDistance, 3.4) : this.cameraDistance);
+    const height = this.downed ? 1.15 : (this.crouching ? 1.58 : this.insideHut ? 1.85 : 2.05);
+    const shoulder = this.downed ? 0 : (this.insideHut ? 0.28 : 0.48);
 
     const rightX = Math.cos(this.yaw);
     const rightZ = -Math.sin(this.yaw);
@@ -1020,7 +1176,7 @@ export class PlayerController {
     );
     const desiredLook = new THREE.Vector3(
       this.position.x + rightX * (shoulder * 0.65),
-      this.position.y + (this.crouching ? 1.0 : 1.45),
+      this.position.y + (this.downed ? 0.35 : this.crouching ? 1.0 : 1.45),
       this.position.z + rightZ * (shoulder * 0.65)
     );
 

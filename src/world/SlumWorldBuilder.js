@@ -7,6 +7,8 @@ import {
   createMedkitPickup,
   createGunBoxPickup,
   placePropPacks,
+  isFullMoonSeed,
+  applyFullMoonAtmosphere,
 } from './WorldBuilder.js';
 import { findPath } from '../game/Pathfinding.js';
 
@@ -27,6 +29,7 @@ export class SlumWorldBuilder {
   constructor(scene, seed = 54321) {
     this.scene = scene;
     this.seed = seed;
+    this.fullMoon = isFullMoonSeed(this.seed);
     this.rng = mulberry32(seed);
     this.colliders = [];
     this.bushes = [];
@@ -73,13 +76,19 @@ export class SlumWorldBuilder {
   }
 
   build() {
-    this.scene.background = new THREE.Color(0x010206);
-    this.scene.fog = new THREE.FogExp2(0x020308, 0.048);
+    applyFullMoonAtmosphere(this.scene, this.fullMoon, {
+      isMaze: true,
+      baseBg: 0x010206,
+      baseFogColor: 0x020308,
+      baseFogDensity: 0.048,
+      moonFogColor: 0x091526,
+      moonFogDensity: 0.074,
+    });
 
-    const hemi = new THREE.HemisphereLight(0x1e293b, 0x05070a, 0.16);
+    const hemi = new THREE.HemisphereLight(this.fullMoon ? 0x60a5fa : 0x1e293b, 0x05070a, this.fullMoon ? 0.28 : 0.16);
     this.scene.add(hemi);
 
-    const moon = new THREE.DirectionalLight(0x475569, 0.22);
+    const moon = new THREE.DirectionalLight(this.fullMoon ? 0x93c5fd : 0x475569, this.fullMoon ? 0.38 : 0.22);
     moon.position.set(45, 80, 40);
     moon.castShadow = true;
     moon.shadow.mapSize.set(512, 512);
@@ -567,6 +576,14 @@ export class SlumWorldBuilder {
     ];
 
     return {
+      seed: this.seed,
+      fullMoon: this.fullMoon,
+      bounds: {
+        minX: -Math.max(28, spanX * 0.42) - 1.5,
+        maxX: Math.max(28, spanX * 0.42) + 1.5,
+        minZ: -Math.max(28, spanZ * 0.42) - 1.5,
+        maxZ: startZ + 8.0,
+      },
       colliders: this.colliders,
       bushes: this.bushes,
       huts: this.huts,
@@ -644,6 +661,28 @@ export class SlumWorldBuilder {
       edge.rotation.x = -Math.PI / 2;
       edge.position.set(side, 0.004, roadCenterZ);
       this.scene.add(edge);
+    }
+
+    // Cerrar la carretera detrás del carro y los flancos externos del barrio para que no salgan del mapa
+    const roadStopZ = roadStartZ + 14.5;
+    const coneMat = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0x7c2d12, roughness: 0.6 });
+    for (let sx = -5.5; sx <= 5.5; sx += 2.2) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.68, 8), coneMat);
+      cone.position.set(sx, 0.34, roadStopZ);
+      this.scene.add(cone);
+      this.colliders.push({ x: sx, z: roadStopZ, radius: 1.5 });
+    }
+    for (let rz = roadStartZ; rz <= roadStopZ; rz += 2.2) {
+      this.colliders.push({ x: -5.6, z: rz, radius: 1.4 });
+      this.colliders.push({ x: 5.6, z: rz, radius: 1.4 });
+    }
+    for (let px = -halfX - 1; px <= halfX + 1; px += 2.8) {
+      this.colliders.push({ x: px, z: -halfZ - 1.2, radius: 1.5 });
+      if (Math.abs(px) > 5.0) this.colliders.push({ x: px, z: halfZ + 1.2, radius: 1.5 });
+    }
+    for (let pz = -halfZ; pz <= halfZ; pz += 2.8) {
+      this.colliders.push({ x: -halfX - 1.2, z: pz, radius: 1.5 });
+      this.colliders.push({ x: halfX + 1.2, z: pz, radius: 1.5 });
     }
 
     // Bosque nocturno rodeando el barrio (160 árboles en InstancedMesh)

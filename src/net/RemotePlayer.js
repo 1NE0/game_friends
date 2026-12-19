@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import { modelRegistry } from '../core/ModelRegistry.js';
 import { getTerrainHeight } from '../world/WorldBuilder.js';
-import { attachShotgunToGroup, createSpeakingSprite, updateCharacterAnimation, updateGroupGunTransform } from '../game/AnimationHelper.js';
+import {
+  attachBowToGroup,
+  attachShotgunToGroup,
+  createSpeakingSprite,
+  updateCharacterAnimation,
+  updateGroupBowTransform,
+  updateGroupGunTransform,
+} from '../game/AnimationHelper.js';
 import { PLAYABLE_CHARACTERS } from './MultiplayerManager.js';
 
 function createNameplateSprite(label) {
@@ -50,6 +57,7 @@ export class RemotePlayer {
     this.targetYaw = this.yaw;
 
     this.alive = true;
+    this.downed = false;
     this.health = 100;
     this.crouching = false;
     this.sprinting = false;
@@ -58,6 +66,7 @@ export class RemotePlayer {
     this.animState = 'idle';
     this.animTime = Math.random() * 5;
     this.hasShotgunEquipped = false;
+    this.hasBowEquipped = false;
     this.hasCrucifixActive = false;
     this.noiseRadius = 1.2;
 
@@ -75,6 +84,17 @@ export class RemotePlayer {
 
     this.gunData = attachShotgunToGroup(this.group, modelRegistry);
     this.gunMesh = this.gunData?.wrapper || null;
+    this.bowData = attachBowToGroup(this.group);
+    this.bowMesh = this.bowData?.wrapper || null;
+
+    this.downedRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 0.78, 22),
+      new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+    );
+    this.downedRing.rotation.x = -Math.PI / 2;
+    this.downedRing.position.y = 0.05;
+    this.downedRing.visible = false;
+    this.group.add(this.downedRing);
 
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
@@ -89,13 +109,15 @@ export class RemotePlayer {
     this.targetPos.set(data.x ?? this.targetPos.x, data.y ?? this.targetPos.y, data.z ?? this.targetPos.z);
     this.targetYaw = data.yaw ?? this.targetYaw;
     this.health = data.hp ?? this.health;
-    this.alive = data.alive ?? this.alive;
+    this.downed = Boolean(data.downed);
+    this.alive = !this.downed && (data.alive ?? this.alive);
     this.crouching = Boolean(data.crouch);
     this.sprinting = Boolean(data.sprint);
     this.flashlightOn = data.flash !== undefined ? Boolean(data.flash) : this.flashlightOn;
     this.carryingFriend = Boolean(data.carry);
     this.animState = data.anim || 'idle';
     this.hasShotgunEquipped = Boolean(data.gun);
+    this.hasBowEquipped = Boolean(data.bow);
     this.hasCrucifixActive = Boolean(data.crucifix);
     const nextDog = Boolean(data.dog);
     if (nextDog !== this.isDog) {
@@ -103,8 +125,9 @@ export class RemotePlayer {
       this.scene.remove(this.group);
       this.instance = nextDog ? modelRegistry.spawn('dog') : this.humanInstance;
       this.group = this.instance.group;
-      this.group.add(this.nameplate, this.speakSprite);
+      this.group.add(this.nameplate, this.speakSprite, this.downedRing);
       if (!nextDog && this.gunMesh) this.group.add(this.gunMesh);
+      if (!nextDog && this.bowMesh) this.group.add(this.bowMesh);
       this.scene.add(this.group);
     }
     this.noiseRadius = this.sprinting ? 14 : this.crouching ? 1.8 : 5.0;
@@ -122,7 +145,7 @@ export class RemotePlayer {
 
     const nearLocal = !localPlayerPos ||
       ((this.position.x - localPlayerPos.x) ** 2 + (this.position.z - localPlayerPos.z) ** 2) < 28 * 28;
-    this.flashlight.intensity = this.alive && this.flashlightOn && nearLocal ? 12 : 0;
+    this.flashlight.intensity = !this.isDog && this.alive && !this.downed && this.flashlightOn && nearLocal ? 12 : 0;
     this.flashlight.position.set(this.position.x, this.position.y + 1.42, this.position.z);
     this.flashlightTarget.position.set(
       this.position.x + Math.sin(this.yaw) * 12,
@@ -131,15 +154,28 @@ export class RemotePlayer {
     );
 
     if (this.gunMesh) {
-      this.gunMesh.visible = !this.isDog && this.alive && this.hasShotgunEquipped && !this.carryingFriend;
+      this.gunMesh.visible = !this.isDog && this.alive && !this.downed && this.hasShotgunEquipped && !this.carryingFriend;
+    }
+    if (this.bowMesh) {
+      this.bowMesh.visible = !this.isDog && this.alive && !this.downed && this.hasBowEquipped && !this.carryingFriend;
+    }
+    if (this.downedRing) {
+      this.downedRing.visible = this.downed;
+      if (this.downed) {
+        const pulse = 0.85 + Math.sin(this.animTime * 6) * 0.16;
+        this.downedRing.scale.setScalar(pulse);
+      }
     }
 
     updateCharacterAnimation(this.instance, {
-      state: this.alive ? this.animState : 'death',
+      state: this.alive && !this.downed ? this.animState : 'death',
       time: this.animTime,
       dt,
     });
-    if (!this.isDog) this.updateGunTransform();
+    if (!this.isDog) {
+      this.updateGunTransform();
+      if (this.bowMesh?.visible) updateGroupBowTransform(this.group, this.bowData);
+    }
   }
 
   dispose() {

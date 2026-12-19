@@ -329,6 +329,7 @@ export class MultiplayerManager {
     }
     if (this.mode === 'local' && this.bc) {
       this.room.started = true;
+      if (!this.room.mazeSeed) this.room.mazeSeed = Math.floor(Math.random() * 999999) + 1;
       this.bc.postMessage({ type: 'bc_start_game', room: this.room });
       this.emit('game_started', this.room);
     }

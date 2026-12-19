@@ -4,11 +4,54 @@ import { modelRegistry } from '../core/ModelRegistry.js';
 import { createCrucifixMesh } from '../core/ProceduralModels.js';
 
 export const WORLD_BOUNDS = {
-  minX: -120,
-  maxX: 120,
-  minZ: -142,
-  maxZ: 302,
+  minX: -94,
+  maxX: 94,
+  minZ: -134,
+  maxZ: 293,
 };
+
+export function isFullMoonSeed(seed) {
+  return (Math.abs(Math.floor(Number(seed) || 0)) % 100) < 42;
+}
+
+export function applyFullMoonAtmosphere(
+  scene,
+  fullMoon,
+  {
+    isMaze = false,
+    baseBg = 0x050a14,
+    baseFogColor = 0x09131f,
+    baseFogDensity = 0.022,
+    moonFogColor = 0x0b1728,
+    moonFogDensity = 0.056,
+  } = {}
+) {
+  scene.background = new THREE.Color(fullMoon ? (isMaze ? 0x040a16 : 0x081322) : baseBg);
+  scene.fog = new THREE.FogExp2(fullMoon ? moonFogColor : baseFogColor, fullMoon ? moonFogDensity : baseFogDensity);
+  if (!fullMoon) return null;
+
+  const moonGroup = new THREE.Group();
+  const disc = new THREE.Mesh(
+    new THREE.SphereGeometry(5.5, 16, 16),
+    new THREE.MeshBasicMaterial({ color: 0xf1f5f9, fog: false })
+  );
+  const halo = new THREE.Mesh(
+    new THREE.RingGeometry(5.8, 12.5, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x93c5fd,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  halo.lookAt(0, -1, 0);
+  moonGroup.add(disc, halo);
+  moonGroup.position.set(42, 86, -55);
+  scene.add(moonGroup);
+  return moonGroup;
+}
 
 export function createCrucifixPickup(scene, id, x, y, z) {
   const group = new THREE.Group();
@@ -180,6 +223,85 @@ export const FOREST_TRAILS = [
   [[-42, 238], [-18, 215], [-28, 198]],
   [[76, 208], [48, 184], [42, 162]],
 ];
+
+function createSeededRand(seed) {
+  let s = Math.abs(Math.floor(Number(seed) || 1337)) % 2147483647;
+  if (s <= 0) s = 1337;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+/**
+ * Autogenera un laberinto único de caminos, bifurcaciones falsas y atajos en el bosque a partir de una semilla.
+ */
+export function generateForestTrails(seed = 1337) {
+  const rand = createSeededRand(seed);
+  const clampX = (x) => Math.max(-76, Math.min(76, Math.round(x)));
+
+  // 1. Espina principal sinuosa con Z estrictamente decreciente (280 -> 34)
+  const zBands = [232, 198, 162, 126, 92, 60];
+  let sign = rand() < 0.5 ? 1 : -1;
+  const spine = [[0, 280], [0, 260]];
+  for (const baseZ of zBands) {
+    const xAmp = 22 + rand() * 26;
+    const x = clampX(sign * xAmp + (rand() - 0.5) * 8);
+    const z = Math.round(baseZ + (rand() - 0.5) * 6);
+    spine.push([x, z]);
+    sign = rand() < 0.82 ? -sign : sign;
+  }
+  spine.push([0, 34]);
+
+  const trails = [spine];
+
+  // 2. Bifurcaciones falsas (caminos sin salida hacia los extremos Oeste y Este)
+  const forkNodes = spine.slice(1, spine.length - 1);
+  for (let i = 0; i < forkNodes.length - 1; i++) {
+    const [fx, fz] = forkNodes[i];
+    const wantWest = fx <= 18 && rand() < 0.65;
+    const wantEast = fx >= -18 && !wantWest;
+    const dir = wantWest ? -1 : wantEast ? 1 : (fx >= 0 ? 1 : -1);
+    const midX = clampX(fx + dir * (28 + rand() * 18));
+    const midZ = Math.max(54, Math.round(fz - 16 - rand() * 14));
+    const farX = clampX(midX + dir * (18 + rand() * 22));
+    const farZ = Math.max(48, Math.round(midZ - 14 - rand() * 16));
+    const tipX = clampX(farX - dir * (6 + rand() * 16));
+    const tipZ = Math.max(44, Math.round(farZ - 12 - rand() * 14));
+    trails.push([[fx, fz], [midX, midZ], [farX, farZ], [tipX, tipZ]]);
+  }
+
+  // 3. Dos rutas ocultas hacia los pasadizos laterales de la aldea (X = -46 y +46 en Z = 42)
+  const westAnchor = spine.find(([x, z]) => z <= 145 && z >= 80 && x <= 10) || spine[Math.max(2, spine.length - 3)];
+  const eastAnchor = spine.find(([x, z]) => z <= 145 && z >= 75 && x >= -10) || spine[Math.max(2, spine.length - 2)];
+  trails.push([
+    [westAnchor[0], westAnchor[1]],
+    [clampX(-68 - rand() * 18), Math.max(66, Math.round(westAnchor[1] - 20))],
+    [clampX(-74 - rand() * 16), 62],
+    [-46, 42],
+  ]);
+  trails.push([
+    [eastAnchor[0], eastAnchor[1]],
+    [clampX(68 + rand() * 18), Math.max(64, Math.round(eastAnchor[1] - 22))],
+    [46, 42],
+  ]);
+
+  // 4. Conexiones cruzadas entre ramas para crear bucles de laberinto
+  if (trails.length > 3) {
+    const b1 = trails[1][1];
+    const s2 = spine[3];
+    if (b1 && s2) trails.push([b1, [Math.round((b1[0] + s2[0]) * 0.5), Math.round((b1[1] + s2[1]) * 0.5)], s2]);
+  }
+  if (trails.length > 4) {
+    const b2 = trails[2][1];
+    const s3 = spine[4];
+    if (b2 && s3) trails.push([b2, [Math.round((b2[0] + s3[0]) * 0.5), Math.round((b2[1] + s3[1]) * 0.5)], s3]);
+  }
+
+  FOREST_TRAILS.length = 0;
+  FOREST_TRAILS.push(...trails);
+  return FOREST_TRAILS;
+}
 
 function distToSegment(px, pz, x1, z1, x2, z2) {
   const dx = x2 - x1;
@@ -362,8 +484,11 @@ function makeGroundTexture() {
 }
 
 export class WorldBuilder {
-  constructor(scene) {
+  constructor(scene, seed = 1337) {
     this.scene = scene;
+    this.seed = Number(seed) || 1337;
+    this.fullMoon = isFullMoonSeed(this.seed);
+    this.rand = createSeededRand(this.seed);
     this.colliders = []; // { x, z, radius }
     this.bushes = [];    // { x, z, radius }
     this.bushTransforms = [];
@@ -380,8 +505,12 @@ export class WorldBuilder {
     this.medkitPickups = [];
     this.gunBoxPickups = [];
     this.crucifixPickups = [];
+    this.spawnPositions = {};
+    this.bossHutPos = { x: -30, z: -118 };
+    this.juanchoPos = { x: -28.8, z: -109.5 };
     this.exitZone = new THREE.Vector3(0, 0, 284);
     this.exitBeacon = null;
+    this.hordeTrailGroup = null;
     this.signPosition = new THREE.Vector3(0, 0, 68);
     this.skyboxMesh = null;
     this.cullables = [];
@@ -398,6 +527,7 @@ export class WorldBuilder {
 
   build() {
     setCustomTerrainHeightFn(null);
+    generateForestTrails(this.seed);
     this.buildSkyAndLights();
     this.loadSkybox();
     this.buildTerrain();
@@ -406,6 +536,7 @@ export class WorldBuilder {
     this.buildVillage();
     this.buildDenseJungle();
     this.buildExtractionBeacon();
+    this.buildHordeExitTrail();
 
     if (this.bushTransforms.length > 0 && modelRegistry.hasCustomModel('bush')) {
       const bushTpl = modelRegistry.getNormalizedTemplate('bush');
@@ -417,10 +548,16 @@ export class WorldBuilder {
     }
 
     return {
+      seed: this.seed,
+      fullMoon: this.fullMoon,
+      bounds: WORLD_BOUNDS,
       colliders: this.colliders,
       bushes: this.bushes,
       huts: this.huts,
       companions: this.companions,
+      spawnPositions: this.spawnPositions,
+      bossHutPos: this.bossHutPos,
+      juanchoPos: this.juanchoPos,
       medicineSpots: this.medicineSpots,
       rockPickups: this.rockPickups,
       shotgunPickup: this.shotgunPickup,
@@ -431,6 +568,7 @@ export class WorldBuilder {
       crucifixPickups: this.crucifixPickups,
       exitZone: this.exitZone,
       exitBeacon: this.exitBeacon,
+      hordeTrailGroup: this.hordeTrailGroup,
       torches: this.torches,
       signPosition: this.signPosition,
       cullables: this.cullables,
@@ -487,15 +625,21 @@ export class WorldBuilder {
   }
 
   buildSkyAndLights() {
-    this.scene.background = new THREE.Color(0x050a14);
-    this.scene.fog = new THREE.FogExp2(0x09131f, 0.022);
+    applyFullMoonAtmosphere(this.scene, this.fullMoon, {
+      isMaze: false,
+      baseBg: 0x050a14,
+      baseFogColor: 0x09131f,
+      baseFogDensity: 0.022,
+      moonFogColor: 0x0b1728,
+      moonFogDensity: 0.056,
+    });
 
-    // Luz de luna nocturna suave
-    const hemi = new THREE.HemisphereLight(0x3a5a8c, 0x0e1610, 0.42);
+    // Luz de luna nocturna suave (más fría/plateada en modo Luna Llena)
+    const hemi = new THREE.HemisphereLight(this.fullMoon ? 0x60a5fa : 0x3a5a8c, 0x0e1610, this.fullMoon ? 0.52 : 0.42);
     this.scene.add(hemi);
 
     // Luz direccional lunar con sombras
-    const moon = new THREE.DirectionalLight(0x8bb8ff, 0.55);
+    const moon = new THREE.DirectionalLight(this.fullMoon ? 0xbfdbfe : 0x8bb8ff, this.fullMoon ? 0.72 : 0.55);
     moon.position.set(85, 145, 75);
     moon.castShadow = true;
     moon.shadow.mapSize.set(512, 512);
@@ -592,43 +736,80 @@ export class WorldBuilder {
       this.scene.add(post, ref);
     }
 
+    // Cerrar ambos extremos de la carretera (X = ±26) y el borde sur (Z = 294) para no salir del mapa
+    const barWoodMat = new THREE.MeshStandardMaterial({ color: 0x4b2e19, roughness: 0.9 });
+    const barConeMat = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0x7c2d12, roughness: 0.6 });
+    for (const bx of [-26, 26]) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.35, 16), barWoodMat);
+      beam.position.set(bx, 0.85, 287);
+      this.scene.add(beam);
+      for (let bz = 276; bz <= 295; bz += 2.4) {
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.72, 8), barConeMat);
+        cone.position.set(bx, 0.36, bz);
+        this.scene.add(cone);
+        this.colliders.push({ x: bx, z: bz, radius: 1.75 });
+      }
+    }
+    for (let sx = -28; sx <= 28; sx += 3.2) {
+      this.colliders.push({ x: sx, z: 294.5, radius: 1.8 });
+    }
+
     // Carro parqueado limpiamente sobre el carril derecho siguiendo la dirección de la carretera (eje X)
     const carInst = modelRegistry.spawn('car');
-    const carX = 7.5;
+    const carSide = this.rand() < 0.5 ? 1 : -1;
+    const carX = +(carSide * (6.8 + this.rand() * 5.0)).toFixed(2);
     const carZ = 285.6;
     carInst.group.position.set(carX, 0.04, carZ);
-    carInst.group.rotation.y = 0;
+    carInst.group.rotation.y = carSide < 0 ? Math.PI : 0;
     this.scene.add(carInst.group);
     this.cullables.push({ obj: carInst.group, x: carX, z: carZ, maxDistSq: 180 * 180 });
     this.colliders.push({ x: carX - 1.2, z: carZ, radius: 1.25 });
     this.colliders.push({ x: carX + 1.2, z: carZ, radius: 1.25 });
+
+    // Spawns aleatorizados en la entrada de la carretera para los 4 cazadores
+    const spawnOffsets = [
+      [0 + (this.rand() - 0.5) * 2.5, 281.5 + (this.rand() - 0.5) * 1.2, 0],
+      [-5.2 + (this.rand() - 0.5) * 2.2, 278.0 + (this.rand() - 0.5) * 1.4, 0.45],
+      [4.8 + (this.rand() - 0.5) * 2.2, 277.6 + (this.rand() - 0.5) * 1.4, -0.55],
+      [1.8 + (this.rand() - 0.5) * 2.2, 279.2 + (this.rand() - 0.5) * 1.4, -0.25],
+    ];
+    for (let i = spawnOffsets.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rand() * (i + 1));
+      [spawnOffsets[i], spawnOffsets[j]] = [spawnOffsets[j], spawnOffsets[i]];
+    }
+    this.spawnPositions = {
+      Sebas: { x: spawnOffsets[0][0], z: spawnOffsets[0][1], rotY: spawnOffsets[0][2] },
+      Brayan: { x: spawnOffsets[1][0], z: spawnOffsets[1][1], rotY: spawnOffsets[1][2] },
+      Wiliam: { x: spawnOffsets[2][0], z: spawnOffsets[2][1], rotY: spawnOffsets[2][2] },
+      Albeiro: { x: spawnOffsets[3][0], z: spawnOffsets[3][1], rotY: spawnOffsets[3][2] },
+    };
 
     // Tres amigos esperando en la carretera junto al carro (Brayan, Wiliam y Albeiro)
     const compData = [
       {
         name: 'Brayan',
         modelKey: 'friendBrayan',
-        x: -5.2,
-        z: 278.0,
-        rotY: 0.5,
+        x: this.spawnPositions.Brayan.x,
+        z: this.spawnPositions.Brayan.z,
+        rotY: this.spawnPositions.Brayan.rotY,
         shirtColor: 0x16a34a,
         line: 'Brayan: "Dejamos el carro parqueado aquí, Sebas. Hay varios caminos en este bosque; busca el que lleva a Villagorgona."',
       },
       {
         name: 'Wiliam',
         modelKey: 'friendWiliam',
-        x: 4.8,
-        z: 277.5,
-        rotY: -0.6,
+        x: this.spawnPositions.Wiliam.x,
+        z: this.spawnPositions.Wiliam.z,
+        rotY: this.spawnPositions.Wiliam.rotY,
         shirtColor: 0x475569,
         line: 'Wiliam: "A Juancho se lo llevó su mujer al ranchón del fondo. Busca los 4 medicamentos en las chozas para despertarlo."',
       },
       {
         name: 'Albeiro',
         modelKey: 'friendAlbeiro',
-        x: 1.8,
-        z: 279.2,
-        rotY: -0.25,
+        x: this.spawnPositions.Albeiro.x,
+        z: this.spawnPositions.Albeiro.z,
+        rotY: this.spawnPositions.Albeiro.rotY,
         shirtColor: 0x0284c7,
         line: 'Albeiro: "Ojo con los caminos falsos, Sebas. Usa C para sigilo y F para distraer a los indios con piedras."',
       },
@@ -720,34 +901,87 @@ export class WorldBuilder {
   }
 
   buildVillage() {
+    const rand = this.rand;
     // 1. Fogata central de Villagorgona (0, 0, -10)
     this.addCampfire(0, -10);
 
-    // 2. Chozas transitables de la aldea (se puede entrar por la puerta a buscar medicamentos)
-    const hutSpecs = [
-      // Entrada y Plaza Central
-      { x: -24, z: 10, rotY: 2.3 },
-      { x: 24, z: 8, rotY: -2.2 },
-      { x: -26, z: -26, rotY: 1.4 },
-      { x: 26, z: -24, rotY: -1.3 },
-      { x: 0, z: -38, rotY: 0.1 },
-      // Sector Oeste (Curación)
-      { x: -56, z: -8, rotY: 1.4 },
-      { x: -72, z: -32, rotY: 0.9 },
-      { x: -50, z: -48, rotY: 0.4 },
-      { x: -74, z: -6, rotY: 2.1 },
-      // Sector Este (Almacén)
-      { x: 58, z: -14, rotY: -1.5 },
-      { x: 74, z: -40, rotY: -0.8 },
-      { x: 52, z: -56, rotY: -0.3 },
-      { x: 74, z: -12, rotY: -2.0 },
-      // Sector Norte / Altar
-      { x: 42, z: -88, rotY: -0.7 },
-      { x: 16, z: -94, rotY: 0.25 },
-      { x: 58, z: -68, rotY: -1.1 },
-      // Ranchón de la Mujer (Jefa) donde está raptado el amigo
-      { x: -30, z: -118, rotY: 0.15, isBossHut: true, scale: 1.1 },
+    // 2. Ranchón de la Mujer (Jefa) en sector norte/fondo variable en cada sesión
+    const bossAnchors = [
+      [-34, -116],
+      [34, -116],
+      [0, -118],
+      [-56, -96],
+      [56, -96],
     ];
+    const [bBaseX, bBaseZ] = bossAnchors[Math.floor(rand() * bossAnchors.length)];
+    const bossX = THREE.MathUtils.clamp(Math.round(bBaseX + (rand() - 0.5) * 14), -62, 62);
+    const bossZ = THREE.MathUtils.clamp(Math.round(bBaseZ + (rand() - 0.5) * 10), -122, -88);
+    const bossRotY = Math.atan2(-bossX, -bossZ) + (rand() - 0.5) * 0.35;
+    this.bossHutPos = { x: bossX, z: bossZ };
+    const jDist = 7.4;
+    this.juanchoPos = {
+      x: THREE.MathUtils.clamp(+(bossX + Math.sin(bossRotY) * jDist).toFixed(2), -72, 72),
+      z: THREE.MathUtils.clamp(+(bossZ + Math.cos(bossRotY) * jDist).toFixed(2), -128, -74),
+    };
+
+    // Chozas transitables repartidas por sectores con variación por semilla sin solaparse
+    const baseHutSeeds = [
+      // Entrada y Plaza Central (center)
+      { x: -24, z: 10, rotY: 2.3, zone: 'center' },
+      { x: 24, z: 8, rotY: -2.2, zone: 'center' },
+      { x: -26, z: -26, rotY: 1.4, zone: 'center' },
+      { x: 26, z: -24, rotY: -1.3, zone: 'center' },
+      { x: 0, z: -38, rotY: 0.1, zone: 'center' },
+      // Sector Oeste (west)
+      { x: -56, z: -8, rotY: 1.4, zone: 'west' },
+      { x: -70, z: -32, rotY: 0.9, zone: 'west' },
+      { x: -50, z: -48, rotY: 0.4, zone: 'west' },
+      { x: -70, z: -6, rotY: 2.1, zone: 'west' },
+      // Sector Este (east)
+      { x: 58, z: -14, rotY: -1.5, zone: 'east' },
+      { x: 70, z: -40, rotY: -0.8, zone: 'east' },
+      { x: 52, z: -56, rotY: -0.3, zone: 'east' },
+      { x: 70, z: -12, rotY: -2.0, zone: 'east' },
+      // Sector Norte / Altar (north)
+      { x: 42, z: -86, rotY: -0.7, zone: 'north' },
+      { x: -16, z: -88, rotY: 0.35, zone: 'north' },
+      { x: 58, z: -68, rotY: -1.1, zone: 'north' },
+    ];
+
+    const hutSpecs = [];
+    const hutTaken = [{ x: bossX, z: bossZ }, { x: 0, z: -10 }, { x: 0, z: 34 }, { x: -46, z: 34 }, { x: 46, z: 34 }];
+    for (const h of baseHutSeeds) {
+      let hx = h.x;
+      let hz = h.z;
+      for (let t = 0; t < 10; t++) {
+        const cx = THREE.MathUtils.clamp(Math.round(h.x + (rand() - 0.5) * 10), -72, 72);
+        const cz = THREE.MathUtils.clamp(Math.round(h.z + (rand() - 0.5) * 10), -118, 22);
+        if (Math.hypot(cx - bossX, cz - bossZ) < 16) continue;
+        if (Math.hypot(cx - this.juanchoPos.x, cz - this.juanchoPos.z) < 12) continue;
+        if (hutTaken.some((o) => Math.hypot(cx - o.x, cz - o.z) < 13.5)) continue;
+        hx = cx;
+        hz = cz;
+        break;
+      }
+      if (Math.hypot(hx - bossX, hz - bossZ) < 14 || Math.hypot(hx - this.juanchoPos.x, hz - this.juanchoPos.z) < 11) {
+        continue;
+      }
+      hutTaken.push({ x: hx, z: hz });
+      hutSpecs.push({
+        x: hx,
+        z: hz,
+        rotY: h.rotY + (rand() - 0.5) * 0.45,
+        zone: h.zone,
+      });
+    }
+    hutSpecs.push({
+      x: bossX,
+      z: bossZ,
+      rotY: bossRotY,
+      isBossHut: true,
+      scale: 1.1,
+      zone: 'boss',
+    });
 
     const useCustomHuts = modelRegistry.hasCustomModel('hut');
     const hutPlacements = [];
@@ -887,7 +1121,7 @@ export class WorldBuilder {
       this.addStealthBush(bx, bz, 1.55 + Math.random() * 0.45);
     }
 
-    // 4 Medicamentos (pills.glb) colocados al frente de 4 chozas (visibles y accesibles)
+    // 4 Medicamentos (pills.glb) colocados al frente de 4 chozas elegidas dinámicamente según la semilla
     const medPoint = (hx, hz, rotY) => {
       const dist = useCustomHuts ? 4.4 : -1.9;
       return {
@@ -896,10 +1130,22 @@ export class WorldBuilder {
       };
     };
 
-    const pWest = medPoint(-72, -32, 0.9);
-    const pEast = medPoint(74, -40, -0.8);
-    const pCenter = medPoint(0, -38, 0.1);
-    const pNorth = medPoint(42, -88, -0.7);
+    const pickHutForZone = (zoneName, fallbackIdx) => {
+      const list = hutSpecs.filter((h) => h.zone === zoneName && !h.isBossHut);
+      if (list.length > 0) return list[Math.floor(rand() * list.length)];
+      const reg = hutSpecs.filter((h) => !h.isBossHut);
+      return reg[fallbackIdx % Math.max(1, reg.length)] || { x: 0, z: -38, rotY: 0.1 };
+    };
+
+    const hutWest = pickHutForZone('west', 0);
+    const hutEast = pickHutForZone('east', 1);
+    const hutCenter = pickHutForZone('center', 2);
+    const hutNorth = pickHutForZone('north', 3);
+
+    const pWest = medPoint(hutWest.x, hutWest.z, hutWest.rotY);
+    const pEast = medPoint(hutEast.x, hutEast.z, hutEast.rotY);
+    const pCenter = medPoint(hutCenter.x, hutCenter.z, hutCenter.rotY);
+    const pNorth = medPoint(hutNorth.x, hutNorth.z, hutNorth.rotY);
 
     const meds = [
       { id: 'med-1', name: 'Suero Antídoto (Choza Oeste)', x: pWest.x, z: pWest.z },
@@ -937,16 +1183,25 @@ export class WorldBuilder {
       });
     }
 
-    // Piedras individuales recogibles en el suelo (cada piedra tiene su propio evento y desaparece al recogerla)
+    // Piedras individuales recogibles siguiendo los caminos generados y sectores de la aldea
     const rockPickupGeo = new THREE.DodecahedronGeometry(0.19, 0);
     const rockCoords = [
-      [0, 195], [28, 166], [-58, 142], [58, 146], [-24, 134], [32, 96], [-58, 110],
-      [getForestTrailX(56), 56], [getForestTrailX(44), 44], [-10, 28], [10, 26], [-18, 4], [18, 4], [-6, -18], [8, -20],
+      [getForestTrailX(195), 195],
+      [getForestTrailX(166) + (rand() - 0.5) * 3, 166],
+      [getForestTrailX(134) + (rand() - 0.5) * 3, 134],
+      [getForestTrailX(96) + (rand() - 0.5) * 3, 96],
+      [getForestTrailX(56), 56],
+      [getForestTrailX(44), 44],
+      [-10, 28], [10, 26], [-18, 4], [18, 4], [-6, -18], [8, -20],
       [-38, -8], [-52, -24], [-66, -16], [-46, -42],
       [40, -14], [54, -28], [66, -24], [46, -48],
       [-18, -56], [16, -60], [28, -82], [48, -94],
-      [-20, -88], [-38, -98], [-16, -112], [-42, -116],
+      [this.juanchoPos.x + 6, this.juanchoPos.z + 10],
+      [this.juanchoPos.x - 6, this.juanchoPos.z + 8],
     ];
+    for (const poly of FOREST_TRAILS.slice(1, 5)) {
+      if (poly[1]) rockCoords.push([poly[1][0], poly[1][1]]);
+    }
     let rockIdx = 0;
     rockCoords.forEach(([cx, cz]) => {
       for (let k = 0; k < 2; k++) {
@@ -963,9 +1218,9 @@ export class WorldBuilder {
       }
     });
 
-    // Escopeta al lado de Juancho (Ranchón del Noroeste) con 5 cartuchos
-    const sgX = -26.8;
-    const sgZ = -109.5;
+    // Escopeta al lado de Juancho (en el Ranchón procedural) con 5 cartuchos
+    const sgX = THREE.MathUtils.clamp(this.juanchoPos.x + Math.cos(bossRotY) * 2.1, -74, 74);
+    const sgZ = THREE.MathUtils.clamp(this.juanchoPos.z - Math.sin(bossRotY) * 2.1, -130, -68);
     const sgInst = modelRegistry.hasCustomModel('shotgunPickup')
       ? modelRegistry.spawn('shotgunPickup')
       : { group: new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.18, 0.16), new THREE.MeshStandardMaterial({ color: 0x3f2e1e })) };
@@ -981,19 +1236,25 @@ export class WorldBuilder {
     this.scene.add(sgInst.group);
     this.shotgunPickup = { x: sgX, z: sgZ, shells: 5, collected: false, mesh: sgInst.group };
 
-    // Cajas de cartuchos de escopeta repartidas por el mapa (+3 cartuchos cada una)
+    // Cajas de cartuchos de escopeta repartidas por el mapa y la ruta procedural de escape
     const shellCoords = [
-      [-24, 10, false],    // Choza entrada oeste
-      [24, 8, false],      // Choza entrada este
-      [-56, -12, false],   // Sector Oeste
-      [58, -18, false],    // Sector Este
-      [0, -40, false],     // Choza Curandero centro
-      [42, -85, false],    // Sector Norte / Altar
-      [-46, 28, false],    // Pasadizo Oeste
-      [-56, -72, false],   // Pasadizo Norte
-      // Cajas extra que aparecen por la ruta de escape en modo horda
-      [-24, -95, true], [-12, -72, true], [4, -48, true], [-8, -22, true], [6, -4, true],
-      [-4, 18, true], [2, 34, true], [getForestTrailX(75), 75, true], [getForestTrailX(120), 120, true], [getForestTrailX(175), 175, true],
+      [hutSpecs[0]?.x ?? -24, (hutSpecs[0]?.z ?? 10) + 4, false],
+      [hutSpecs[1]?.x ?? 24, (hutSpecs[1]?.z ?? 8) + 4, false],
+      [hutWest.x, hutWest.z + 4.5, false],
+      [hutEast.x, hutEast.z + 4.5, false],
+      [hutCenter.x, hutCenter.z + 4.5, false],
+      [hutNorth.x, hutNorth.z + 4.5, false],
+      [-46, 28, false],
+      [46, 28, false],
+      // Cajas extra que aparecen por la ruta procedural de escape en modo horda
+      [this.juanchoPos.x * 0.75, this.juanchoPos.z * 0.75, true],
+      [this.juanchoPos.x * 0.35, -62, true],
+      [4, -44, true], [-8, -22, true], [6, -4, true],
+      [-4, 18, true], [2, 34, true],
+      [getForestTrailX(75), 75, true],
+      [getForestTrailX(120), 120, true],
+      [getForestTrailX(175), 175, true],
+      [getForestTrailX(225), 225, true],
     ];
     shellCoords.forEach(([sx, sz, isHordeDrop], idx) => {
       const shInst = modelRegistry.hasCustomModel('ammoShells')
@@ -1055,11 +1316,11 @@ export class WorldBuilder {
       this.medkitPickups.push(mk);
     });
 
-    // Cajas de armamento (Rifle VSK automático + munición)
+    // Cajas de armamento (Rifle VSK automático + munición) en puntos variables
     const gunBoxCoords = [
-      [-4.2, 24],
-      [34, -42],
-      [-28.5, -98],
+      [(rand() < 0.5 ? -1 : 1) * (4.5 + rand() * 8), 22 + rand() * 8],
+      [(rand() < 0.5 ? -1 : 1) * (28 + rand() * 14), -36 - rand() * 16],
+      [THREE.MathUtils.clamp(this.juanchoPos.x + (rand() - 0.5) * 8, -70, 70), Math.min(-66, this.juanchoPos.z + 11)],
     ];
     gunBoxCoords.forEach(([gx, gz], idx) => {
       const gb = createGunBoxPickup(this.scene, `gunbox-${idx}`, gx, getTerrainHeight(gx, gz), gz, 60);
@@ -1067,10 +1328,11 @@ export class WorldBuilder {
       this.gunBoxPickups.push(gb);
     });
 
-    // Crucifijos sagrados (al equiparlos en la mano espantan a los cuadrúpedos)
+    // Crucifijos sagrados aleatorios (1 en el laberinto del bosque, 1 dentro de la aldea)
+    const cruZForest = Math.round(215 + rand() * 44);
     const crucifixCoords = [
-      [-2.2, 264],
-      [11.5, 6],
+      [getForestTrailX(cruZForest) + (rand() - 0.5) * 3.5, cruZForest],
+      [(rand() < 0.5 ? -1 : 1) * (10 + rand() * 24), -18 + rand() * 34],
     ];
     crucifixCoords.forEach(([cx, cz], idx) => {
       const cr = createCrucifixPickup(this.scene, `crucifix-${idx}`, cx, getTerrainHeight(cx, cz), cz);
@@ -1115,14 +1377,18 @@ export class WorldBuilder {
       }
       // Plaza central
       if (Math.hypot(x, z + 10) < 13) return true;
-      // Corredores dentro de la aldea
+      // Corredores dentro de la aldea, medicinas y zona de Juancho
       if (Math.hypot(x, z + 55) < 16) return true;
-      if (Math.hypot(x + 30, z + 115) < 14) return true;
+      if (Math.hypot(x - this.juanchoPos.x, z - this.juanchoPos.z) < 15) return true;
+      for (const m of this.medicineSpots) {
+        if (Math.hypot(x - m.x, z - m.z) < 6) return true;
+      }
       return false;
     };
 
-    // Semilla determinista para consistencia
-    let seed = 1337;
+    // Semilla determinista de la sesión para árboles y rocas
+    let seed = (this.seed * 31 + 1337) % 2147483647;
+    if (seed <= 0) seed += 2147483646;
     const rand = () => {
       seed = (seed * 16807) % 2147483647;
       return (seed - 1) / 2147483646;
@@ -1170,20 +1436,37 @@ export class WorldBuilder {
           }
         }
       }
-      // Cerrar extremos de caminos falsos (sin salida) con árboles y colisionadores
+      // Cerrar extremos de caminos falsos (sin salida) en la dirección real del sendero
       const [ex, ez] = poly[poly.length - 1];
+      const [px, pz] = poly[poly.length - 2] || [ex, ez + 10];
       if (ez > 50) {
-        for (let a = -2; a <= 2; a++) {
-          const bx = ex + a * 2.2;
-          const bz = ez - 4.4;
-          this.colliders.push({ x: bx, z: bz, radius: 1.75 });
-          const sc = 1.0 + rand() * 0.5;
+        const fAng = Math.atan2(ex - px, ez - pz);
+        for (let k = -3; k <= 3; k++) {
+          const ang = fAng + k * 0.44;
+          const distTip = 4.2 + (Math.abs(k) % 2) * 1.1;
+          const bx = ex + Math.sin(ang) * distTip;
+          const bz = ez + Math.cos(ang) * distTip;
+          this.colliders.push({ x: bx, z: bz, radius: 1.85 });
+          const sc = 1.0 + rand() * 0.55;
           treeTransforms.push({ x: bx, y: getTerrainHeight(bx, bz) - 0.35 * sc, z: bz, rotY: rand() * Math.PI * 2, scale: sc });
         }
       }
     }
+    // Muro perimetral cerrado en los bordes Este/Oeste del bosque (X = ±96) y tras la carretera (Z = 296)
+    for (let z = 34; z <= 278; z += 3.2) {
+      for (const sx of [-96, 96]) {
+        this.colliders.push({ x: sx, z, radius: 1.9 });
+        const sc = 1.05 + rand() * 0.5;
+        treeTransforms.push({ x: sx, y: getTerrainHeight(sx, z) - 0.35 * sc, z, rotY: rand() * Math.PI * 2, scale: sc });
+      }
+    }
+    for (let x = -94; x <= 94; x += 3.6) {
+      const sc = 1.0 + rand() * 0.45;
+      treeTransforms.push({ x, y: getTerrainHeight(x, 297) - 0.35 * sc, z: 297, rotY: rand() * Math.PI * 2, scale: sc });
+      treeTransforms.push({ x, y: getTerrainHeight(x, -142) - 0.35 * sc, z: -142, rotY: rand() * Math.PI * 2, scale: sc });
+    }
     // Bloquear entrada al bosque desde la carretera fuera de la boca principal (X = [-5..5], Z = 275)
-    for (let x = -118; x <= 118; x += 2.6) {
+    for (let x = -98; x <= 98; x += 2.6) {
       if (Math.abs(x) <= 4.6) continue;
       this.colliders.push({ x, z: 275, radius: 1.65 });
       if (Math.abs(x) % 5.2 < 2.6) {
@@ -1435,6 +1718,104 @@ export class WorldBuilder {
     ring.visible = false;
     this.scene.add(ring);
     this.exitBeacon = ring;
+  }
+
+  /**
+   * Estelas de luz verde a lo largo de la ruta hacia la salida para guiar al equipo en modo horda.
+   */
+  buildHordeExitTrail() {
+    const group = new THREE.Group();
+    group.visible = false;
+
+    const jx = this.juanchoPos?.x ?? -28.8;
+    const jz = this.juanchoPos?.z ?? -109.5;
+    const escapeRoute = [
+      [jx, jz],
+      [Math.round(jx * 0.45), Math.round(jz * 0.65)],
+      [0, -56],
+      [0, -24],
+      [0, 8],
+      ...FOREST_TRAILS[0].slice().reverse(),
+    ];
+
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0x4ade80,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xbbf7d0,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const beamGeo = new THREE.CylinderGeometry(0.16, 0.48, 5.2, 8, 1, true);
+    const orbGeo = new THREE.SphereGeometry(0.24, 8, 8);
+    const haloGeo = new THREE.RingGeometry(0.45, 0.78, 16);
+
+    const markers = [];
+    const addMarker = (mx, mz, phase) => {
+      const y = getTerrainHeight(mx, mz);
+      const marker = new THREE.Group();
+      marker.position.set(mx, y, mz);
+      marker.userData.phase = phase;
+
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.y = 2.6;
+
+      const orb = new THREE.Mesh(orbGeo, coreMat);
+      orb.position.y = 1.45;
+      marker.userData.orb = orb;
+
+      const halo = new THREE.Mesh(haloGeo, ringMat);
+      halo.rotation.x = -Math.PI / 2;
+      halo.position.y = 0.08;
+
+      marker.add(beam, orb, halo);
+      group.add(marker);
+      markers.push(marker);
+    };
+
+    let idx = 0;
+    for (let i = 0; i < escapeRoute.length - 1; i++) {
+      const [x1, z1] = escapeRoute[i];
+      const [x2, z2] = escapeRoute[i + 1];
+      const segLen = Math.hypot(x2 - x1, z2 - z1);
+      const steps = Math.max(1, Math.round(segLen / 13.5));
+      for (let s = 0; s < steps; s++) {
+        const t = s / steps;
+        addMarker(x1 + (x2 - x1) * t, z1 + (z2 - z1) * t, idx++ * 0.65);
+      }
+    }
+
+    // Pilar de luz alto sobre la zona de extracción en la carretera
+    const exitSkyGeo = new THREE.CylinderGeometry(0.65, 1.85, 28, 12, 1, true);
+    const exitSkyMat = new THREE.MeshBasicMaterial({
+      color: 0x4ade80,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const exitSkyBeam = new THREE.Mesh(exitSkyGeo, exitSkyMat);
+    exitSkyBeam.position.set(this.exitZone.x, 14, this.exitZone.z);
+    group.add(exitSkyBeam);
+
+    group.userData.markers = markers;
+    group.userData.beamMat = beamMat;
+    group.userData.coreMat = coreMat;
+    this.scene.add(group);
+    this.hordeTrailGroup = group;
   }
 
   buildLowPolyPalisade() {

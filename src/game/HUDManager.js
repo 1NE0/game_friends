@@ -4,6 +4,9 @@ export class HUDManager {
   constructor() {
     this.hud = document.getElementById('hud');
     this.damageVignette = document.getElementById('damage-vignette');
+    this.distortionOverlay = document.getElementById('distortion-overlay');
+    this.liquidTurb = document.getElementById('liquid-turb');
+    this.liquidDisp = document.getElementById('liquid-disp');
     this.crosshair = document.getElementById('crosshair');
     this.objectiveText = document.getElementById('objective-text');
     this.subObjectiveText = document.getElementById('sub-objective-text');
@@ -30,6 +33,15 @@ export class HUDManager {
     this.interactPrompt = document.getElementById('interact-prompt');
     this.interactText = document.getElementById('interact-text');
     this.storyToast = document.getElementById('story-toast');
+    this.downedBanner = document.getElementById('downed-banner');
+    this.reviveWrap = document.getElementById('revive-progress-wrap');
+    this.reviveLabel = document.getElementById('revive-progress-label');
+    this.reviveFill = document.getElementById('revive-progress-fill');
+    this.rouletteEl = document.getElementById('weapon-roulette');
+    this.rouletteTrack = document.getElementById('roulette-track');
+    this.rouletteResult = document.getElementById('roulette-result');
+    this._rouletteRaf = null;
+    this._rouletteHideTimer = null;
 
     this.friendPanel = document.getElementById('friend-status-panel');
     this.friendHealthFill = document.getElementById('friend-health-fill');
@@ -45,6 +57,31 @@ export class HUDManager {
     this.exploredCells = new Set();
     this.toastTimer = 0;
     this.minimapTimer = 0;
+    this.selectedItemKey = null;
+    this.activeNotebookTab = 'items';
+    this.onUseItem = null;
+    this.initNotebookTabs();
+  }
+
+  initNotebookTabs() {
+    document.querySelectorAll('#inventory-modal .nb-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.nbTab || 'items';
+        this.setNotebookTab(tab);
+      });
+    });
+  }
+
+  setNotebookTab(tab) {
+    this.activeNotebookTab = tab;
+    document.querySelectorAll('#inventory-modal .nb-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.nbTab === tab);
+    });
+    ['items', 'reminders', 'notes', 'craft'].forEach((t) => {
+      const pane = document.getElementById(`nb-pane-${t}`);
+      pane?.classList.toggle('hidden', t !== tab);
+      pane?.classList.toggle('active', t === tab);
+    });
   }
 
   setPhoneOpen(open) {
@@ -90,6 +127,88 @@ export class HUDManager {
     }
   }
 
+  setReviveProgress(active, targetName = '', ratio = 0) {
+    if (!this.reviveWrap) return;
+    this.reviveWrap.classList.toggle('hidden', !active);
+    if (active) {
+      const pct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
+      if (this.reviveLabel) this.reviveLabel.textContent = `💉 Reviviendo a ${targetName}... ${pct}%`;
+      if (this.reviveFill) this.reviveFill.style.width = `${pct}%`;
+    }
+  }
+
+  showWeaponRoulette(winnerKey, soundSystem, onLanded) {
+    if (!this.rouletteEl || !this.rouletteTrack) {
+      onLanded?.();
+      return;
+    }
+    if (this._rouletteRaf) cancelAnimationFrame(this._rouletteRaf);
+    clearTimeout(this._rouletteHideTimer);
+
+    const defs = {
+      shotgun: { icon: '🔫', img: '/img/items/shotgun.jpg', name: 'Escopeta' },
+      vsk: { icon: '🎯', img: '/img/items/vsk.jpg', name: 'Rifle VSK' },
+      bow: { icon: '🏹', img: '/img/items/bow.jpg', name: 'Arco' },
+    };
+    const poolKeys = ['shotgun', 'vsk', 'bow'];
+    const totalCards = 28;
+    const winIndex = 23;
+    const cards = [];
+    for (let i = 0; i < totalCards; i++) {
+      const k = i === winIndex ? winnerKey : poolKeys[(i + Math.floor(Math.random() * 2)) % poolKeys.length];
+      cards.push({ key: k, ...defs[k] });
+    }
+
+    this.rouletteTrack.innerHTML = cards
+      .map(
+        (c, idx) =>
+          `<div class="roulette-card ${c.key}" data-idx="${idx}"><img class="roulette-card-img" src="${c.img}" alt="${c.name}" /><span class="roulette-card-name">${c.name}</span></div>`
+      )
+      .join('');
+    this.rouletteEl.classList.remove('hidden');
+    if (this.rouletteResult) this.rouletteResult.textContent = 'Girando caja de armamento...';
+
+    const cardStep = 116; // 108px + 8px gap
+    const viewportHalf = (this.rouletteEl.querySelector('.roulette-viewport')?.clientWidth || 410) * 0.5;
+    const jitter = (Math.random() - 0.5) * 34;
+    const endX = -(winIndex * cardStep + 54 - viewportHalf + jitter);
+    const startX = 0;
+    const durMs = 2300;
+    const startTs = performance.now();
+    let lastTickSlot = -1;
+
+    const tick = (now) => {
+      const t = Math.min(1, (now - startTs) / durMs);
+      const ease = 1 - Math.pow(1 - t, 3.3);
+      const curX = startX + (endX - startX) * ease;
+      this.rouletteTrack.style.transform = `translate3d(${curX.toFixed(1)}px, 0, 0)`;
+
+      const centerSlot = Math.floor((viewportHalf - curX) / cardStep);
+      if (centerSlot !== lastTickSlot) {
+        lastTickSlot = centerSlot;
+        soundSystem?.playRouletteTick?.(520 + (1 - t) * 280);
+      }
+
+      if (t < 1) {
+        this._rouletteRaf = requestAnimationFrame(tick);
+      } else {
+        this._rouletteRaf = null;
+        const winCard = this.rouletteTrack.querySelector(`[data-idx="${winIndex}"]`);
+        winCard?.classList.add('winner');
+        const wMeta = defs[winnerKey] || defs.vsk;
+        if (this.rouletteResult) {
+          this.rouletteResult.textContent = `¡Te tocó: ${wMeta.icon} ${wMeta.name}!`;
+        }
+        soundSystem?.playRouletteWin?.();
+        onLanded?.();
+        this._rouletteHideTimer = setTimeout(() => {
+          this.rouletteEl?.classList.add('hidden');
+        }, 1550);
+      }
+    };
+    this._rouletteRaf = requestAnimationFrame(tick);
+  }
+
   getZoneName(pos) {
     if (pos.z > 272) return 'Carretera (Carro / Salida)';
     if (pos.z > 44) return 'Bosque de Villagorgona';
@@ -101,7 +220,7 @@ export class HUDManager {
     return 'Plaza Central de Villagorgona';
   }
 
-  update(dt, { player, enemies, friend, world, medsCollected, medsTotal, score = 0 }) {
+  update(dt, { player, enemies, friend, world, medsCollected, medsTotal, score = 0, friendLeaderName = null }) {
     if (this.scoreValue) {
       this.scoreValue.textContent = `PUNTOS: ${score}`;
     }
@@ -118,10 +237,40 @@ export class HUDManager {
 
     if (this.damageVignette) {
       const missing = Math.max(0, 1 - player.health / 100);
-      const pulse = player.health < 35 ? (Math.sin(performance.now() * 0.008) * 0.1 + 0.1) : 0;
+      const pulse = player.downed
+        ? Math.sin(performance.now() * 0.01) * 0.14 + 0.14
+        : player.health < 35
+          ? Math.sin(performance.now() * 0.008) * 0.1 + 0.1
+          : 0;
       const hitFlash = player.invulnTimer > 0.35 ? 0.25 : 0;
       const opacity = player.health >= 100 ? 0 : Math.min(0.95, missing * 0.85 + pulse + hitFlash);
       this.damageVignette.style.opacity = opacity.toFixed(3);
+    }
+    if (this.downedBanner) {
+      this.downedBanner.classList.toggle('hidden', !player.downed);
+    }
+
+    const distTimer = player.distortionTimer || 0;
+    const distorted = distTimer > 0;
+    document.body.classList.toggle('distorted', distorted);
+    if (this.distortionOverlay) {
+      this.distortionOverlay.classList.toggle('active', distorted);
+      if (distorted) {
+        const tNow = performance.now() * 0.001;
+        const fade = Math.min(1, distTimer / 1.8);
+        this.distortionOverlay.style.opacity = (0.55 + Math.sin(tNow * 5.2) * 0.25) * fade;
+        if (this.liquidTurb) {
+          const fx = (0.015 + Math.sin(tNow * 2.4) * 0.008).toFixed(4);
+          const fy = (0.024 + Math.cos(tNow * 2.9) * 0.010).toFixed(4);
+          this.liquidTurb.setAttribute('baseFrequency', `${fx} ${fy}`);
+        }
+        if (this.liquidDisp) {
+          const sc = ((22 + Math.sin(tNow * 4.1) * 14) * fade).toFixed(1);
+          this.liquidDisp.setAttribute('scale', sc);
+        }
+      } else {
+        this.distortionOverlay.style.opacity = '0';
+      }
     }
 
     this.staminaFill.style.width = `${player.stamina}%`;
@@ -161,7 +310,7 @@ export class HUDManager {
     // Zona y distancia
     this.zoneName.textContent = this.getZoneName(player.position);
     const distExit = Math.round(player.position.distanceTo(world.exitZone));
-    this.zoneCoords.textContent = `Distancia a la carretera: ${distExit}m`;
+    this.zoneCoords.textContent = `${world?.fullMoon ? '🌕 LUNA LLENA · ' : ''}Distancia a la carretera: ${distExit}m`;
 
     // Objetivos
     if (world?.isMazeLevel) {
@@ -190,7 +339,11 @@ export class HUDManager {
       this.subObjectiveText.textContent = `Juancho siguiéndote • Salida a ${distExit}m`;
       this.friendPanel.classList.remove('hidden');
       this.friendHealthFill.style.width = `${friend.health}%`;
-      this.friendStateText.textContent = player.carryingFriend ? 'En brazos' : 'Siguiéndote';
+      this.friendStateText.textContent = player.carryingFriend
+        ? 'En brazos'
+        : friendLeaderName
+        ? `Siguiendo a ${friendLeaderName}`
+        : 'Siguiéndote';
     }
 
     const cx = Math.round(player.position.x / 10) * 10;
@@ -328,6 +481,8 @@ export class HUDManager {
     if (key === 'shells') return player.shotgunReserve > 0;
     if (key === 'vsk') return Boolean(player.hasVsk);
     if (key === 'vskAmmo') return player.vskReserve > 0;
+    if (key === 'bow') return Boolean(player.hasBow);
+    if (key === 'arrows') return (player.bowArrows ?? 0) > 0;
     if (key === 'crucifix') return Boolean(player.hasCrucifix && (player.crucifixUses ?? 0) > 0);
     return false;
   }
@@ -336,49 +491,123 @@ export class HUDManager {
     if (key === 'flashlight') {
       return {
         icon: '🔦',
-        name: 'Linterna',
+        img: '/img/items/flashlight.jpg',
+        name: 'Linterna Táctica',
+        desc: 'Haz militar potente para cortar la oscuridad del bosque. Apágala (L) si quieres pasar desapercibido.',
         badge: player.flashlightOn ? 'ON' : 'OFF',
         badgeClass: player.flashlightOn ? 'on' : 'off',
       };
     }
     if (key === 'rocks') {
-      return { icon: '🪨', name: 'Piedra', badge: `x${player.rocks}` };
+      return {
+        icon: '🪨',
+        img: '/img/items/rocks.jpg',
+        name: 'Piedras',
+        desc: 'Lánzalas (F) al suelo para distraer guerreros o directamente a su cabeza para aturdirlos unos segundos.',
+        badge: `x${player.rocks}`,
+      };
     }
     if (key === 'meds') {
-      return { icon: '💊', name: 'Medicina', badge: `x${medsCollected}` };
+      return {
+        icon: '💊',
+        img: '/img/items/meds.jpg',
+        name: 'Medicamento',
+        desc: 'Fármaco recuperado de las chozas de Villagorgona necesario para despertar a Juancho.',
+        badge: `x${medsCollected}`,
+      };
     }
     if (key === 'bandages') {
-      return { icon: '🩹', name: 'Venda', badge: `x${player.bandages}` };
+      return {
+        icon: '🩹',
+        img: '/img/items/bandages.jpg',
+        name: 'Venda Médica',
+        desc: 'Restaura +35 puntos de salud al instante. Equípala o úsala desde la libreta.',
+        badge: `x${player.bandages}`,
+      };
     }
     if (key === 'cloth') {
-      return { icon: '🧻', name: 'Tela', badge: `x${player.cloth}` };
+      return {
+        icon: '🧻',
+        img: '/img/items/cloth.jpg',
+        name: 'Tela Limpia',
+        desc: 'Material textil. Combínalo con 1 frasco de Alcohol en la pestaña Fabricar para crear una Venda.',
+        badge: `x${player.cloth}`,
+      };
     }
     if (key === 'alcohol') {
-      return { icon: '🧪', name: 'Alcohol', badge: `x${player.alcohol}` };
+      return {
+        icon: '🧪',
+        img: '/img/items/alcohol.jpg',
+        name: 'Alcohol Antiséptico',
+        desc: 'Desinfectante de campaña. Únelo con 1 rollo de Tela en Fabricar para elaborar una Venda.',
+        badge: `x${player.alcohol}`,
+      };
     }
     if (key === 'shotgun') {
       return {
         icon: '🔫',
-        name: 'Escopeta',
+        img: '/img/items/shotgun.jpg',
+        name: 'Escopeta de Caza',
+        desc: 'Devastadora a corto alcance. Usa cartuchos del calibre 12 (R para recargar).',
         badge: `${player.shotgunMag}/${player.shotgunMagSize}`,
       };
     }
     if (key === 'shells') {
-      return { icon: '🧨', name: 'Cartuchos', badge: `x${player.shotgunReserve}` };
+      return {
+        icon: '🧨',
+        img: '/img/items/shells.jpg',
+        name: 'Cartuchos 12G',
+        desc: 'Munición de reserva para la Escopeta de Caza.',
+        badge: `x${player.shotgunReserve}`,
+      };
     }
     if (key === 'vsk') {
       return {
         icon: '🎯',
+        img: '/img/items/vsk.jpg',
         name: 'Rifle VSK',
+        desc: 'Carabina táctica automática con silenciador y gran precisión hasta 38 metros.',
         badge: `${player.vskMag}/${player.vskMagSize}`,
       };
     }
     if (key === 'vskAmmo') {
-      return { icon: '🔋', name: 'Balas VSK', badge: `x${player.vskReserve}` };
+      return {
+        icon: '🔋',
+        img: '/img/items/vskAmmo.jpg',
+        name: 'Cargador VSK',
+        desc: 'Munición de reserva para el Rifle táctico VSK.',
+        badge: `x${player.vskReserve}`,
+      };
+    }
+    if (key === 'bow') {
+      return {
+        icon: '🏹',
+        img: '/img/items/bow.jpg',
+        name: 'Arco y Flechas',
+        desc: 'Arma sigilosa de alto daño que apenas produce ruido al disparar.',
+        badge: `${player.bowArrows ?? 0}`,
+        badgeClass: (player.bowArrows ?? 0) <= 0 ? 'off' : '',
+      };
+    }
+    if (key === 'arrows') {
+      return {
+        icon: '🪶',
+        img: '/img/items/bow.jpg',
+        name: 'Flechas',
+        desc: 'Flechas con punta de hierro para tu Arco.',
+        badge: `x${player.bowArrows ?? 0}`,
+      };
     }
     if (key === 'crucifix') {
       const uses = player.crucifixUses ?? 0;
-      return { icon: '✝️', name: 'Crucifijo', badge: `${uses}/3`, badgeClass: uses <= 1 ? 'off' : 'on' };
+      return {
+        icon: '✝️',
+        img: '/img/items/crucifix.jpg',
+        name: 'Crucifijo Sagrado',
+        desc: 'Sosténlo en tu mano para ahuyentar al Acechador cuadrúpedo. Resiste 3 usos antes de consumirse en llamas.',
+        badge: `${uses}/3`,
+        badgeClass: uses <= 1 ? 'off' : 'on',
+      };
     }
     return null;
   }
@@ -390,14 +619,27 @@ export class HUDManager {
     const meta = itemKey ? this.getItemMeta(itemKey, ctx) : null;
     el.classList.toggle('empty', !meta);
     if (meta) {
-      if (iconEl) iconEl.textContent = meta.icon;
+      if (iconEl) {
+        if (meta.img) {
+          if (iconEl.dataset.imgSrc !== meta.img) {
+            iconEl.dataset.imgSrc = meta.img;
+            iconEl.innerHTML = `<img class="slot-item-img" src="${meta.img}" alt="${meta.name}" />`;
+          }
+        } else {
+          delete iconEl.dataset.imgSrc;
+          iconEl.textContent = meta.icon;
+        }
+      }
       if (nameEl) nameEl.textContent = meta.name;
       if (countEl) {
         countEl.textContent = meta.badge;
         countEl.className = `slot-count ${meta.badgeClass ?? ''}`.trim();
       }
     } else {
-      if (iconEl) iconEl.textContent = '';
+      if (iconEl) {
+        delete iconEl.dataset.imgSrc;
+        iconEl.textContent = '';
+      }
       if (nameEl) nameEl.textContent = 'Vacío';
       if (countEl) {
         countEl.textContent = '';
@@ -406,16 +648,18 @@ export class HUDManager {
     }
   }
 
-  renderInventoryModal({ player, medsCollected, medsTotal }) {
+  renderInventoryModal({ player, medsCollected, medsTotal, world = null, friend = null }) {
     if (!this.backpackGrid || !this.modalHotbarGrid) return;
-    const ctx = { player, medsCollected, medsTotal };
+    const ctx = { player, medsCollected, medsTotal, world, friend };
 
-    if (!player.backpack) {
-      player.backpack = new Array(10).fill(null);
+    if (!player.backpack || player.backpack.length < 16) {
+      const prev = player.backpack || [];
+      player.backpack = new Array(16).fill(null);
+      for (let i = 0; i < prev.length; i++) player.backpack[i] = prev[i];
     }
 
     // Sincronizar mochila: quitar ítems en 0 y colocar ítems nuevos en el primer slot vacío
-    const candidateKeys = ['flashlight', 'rocks', 'meds', 'bandages', 'cloth', 'alcohol', 'shotgun', 'shells', 'vsk', 'vskAmmo', 'crucifix'];
+    const candidateKeys = ['flashlight', 'rocks', 'meds', 'bandages', 'cloth', 'alcohol', 'shotgun', 'shells', 'vsk', 'vskAmmo', 'bow', 'crucifix'];
     for (let i = 0; i < player.backpack.length; i++) {
       const k = player.backpack[i];
       if (k && !this.hasItem(k, ctx)) player.backpack[i] = null;
@@ -425,6 +669,10 @@ export class HUDManager {
         const emptyIdx = player.backpack.indexOf(null);
         if (emptyIdx !== -1) player.backpack[emptyIdx] = k;
       }
+    }
+
+    if (!this.selectedItemKey || !this.hasItem(this.selectedItemKey, ctx)) {
+      this.selectedItemKey = player.backpack.find((k) => k && this.hasItem(k, ctx)) || null;
     }
 
     const craftStatus = document.getElementById('craft-status');
@@ -438,20 +686,99 @@ export class HUDManager {
       craftBtn.textContent = canCraft ? 'CONSTRUIR VENDA (+1)' : 'FALTAN MATERIALES';
     }
 
+    // Renderizar Recordatorios dinámicos en la pestaña correspondiente
+    const remList = document.getElementById('nb-reminders-list');
+    if (remList) {
+      const rows = [];
+      if (world?.isMazeLevel) {
+        rows.push(`<li>${world.hasShovel ? '✅' : '⬜'} Encontrar la <b>Pala</b> para desenterrar huesos.</li>`);
+        rows.push(`<li>${world.hasLighter ? '✅' : '⬜'} Encontrar el <b>Encendedor</b> para quemarlos.</li>`);
+        rows.push(`<li>${medsCollected >= medsTotal ? '✅' : '⬜'} Quemar los 4 huesos malditos (<b>${medsCollected}/${medsTotal}</b>).</li>`);
+        rows.push(`<li>${world.hasTotem ? '✅' : '⬜'} Derrotar a la Bruja y escapar al carro con su Tótem.</li>`);
+      } else {
+        rows.push(`<li>${medsCollected >= medsTotal ? '✅' : '⬜'} Conseguir los medicamentos en Villagorgona (<b>${medsCollected}/${medsTotal}</b>).</li>`);
+        rows.push(`<li>${friend?.state === 'FOLLOWING' ? '✅' : '⬜'} Despertar a Juancho en el Ranchón del Noroeste.</li>`);
+        rows.push(`<li>⬜ Guiar o cargar a Juancho hasta el carro en la carretera.</li>`);
+      }
+      if (world?.fullMoon) {
+        rows.push('<li>🌕 <b>Alerta de Luna Llena:</b> Neblina densa, visión reducida y mayor cantidad de monstruos.</li>');
+      }
+      remList.innerHTML = rows.join('');
+    }
+
+    // Renderizar detalle del objeto seleccionado en la página derecha
+    const detailImg = document.getElementById('inv-detail-img');
+    const detailEmptyArt = document.getElementById('inv-detail-empty-art');
+    const detailTitle = document.getElementById('inv-detail-title');
+    const detailDesc = document.getElementById('inv-detail-desc');
+    const detailMeta = document.getElementById('inv-detail-meta');
+    const detailActions = document.getElementById('inv-detail-actions');
+    const equipBtn = document.getElementById('btn-inv-equip');
+    const useBtn = document.getElementById('btn-inv-use');
+
+    const selMeta = this.selectedItemKey ? this.getItemMeta(this.selectedItemKey, ctx) : null;
+    if (selMeta) {
+      if (detailImg && selMeta.img) {
+        detailImg.src = selMeta.img;
+        detailImg.classList.remove('hidden');
+      }
+      detailEmptyArt?.classList.add('hidden');
+      if (detailTitle) detailTitle.textContent = selMeta.name;
+      if (detailDesc) detailDesc.textContent = selMeta.desc || '';
+      if (detailMeta) detailMeta.textContent = `Disponible: ${selMeta.badge}`;
+      const canEquip = !['shells', 'vskAmmo', 'cloth', 'alcohol', 'meds'].includes(this.selectedItemKey);
+      const canUse = this.selectedItemKey === 'bandages' || this.selectedItemKey === 'flashlight';
+      if (detailActions) detailActions.classList.toggle('hidden', !canEquip && !canUse);
+      if (equipBtn) {
+        equipBtn.classList.toggle('hidden', !canEquip);
+        equipBtn.onclick = () => {
+          const prevIdx = player.hotbar.indexOf(this.selectedItemKey);
+          if (prevIdx !== -1) player.hotbar[prevIdx] = null;
+          player.hotbar[player.activeSlot] = this.selectedItemKey;
+          this.renderInventoryModal(ctx);
+        };
+      }
+      if (useBtn) {
+        useBtn.classList.toggle('hidden', !canUse);
+        useBtn.textContent = this.selectedItemKey === 'flashlight'
+          ? (player.flashlightOn ? 'Apagar Linterna' : 'Encender Linterna')
+          : 'Usar Venda (+35 Salud)';
+        useBtn.onclick = () => {
+          this.onUseItem?.(this.selectedItemKey);
+          this.renderInventoryModal(ctx);
+        };
+      }
+    } else {
+      detailImg?.classList.add('hidden');
+      detailEmptyArt?.classList.remove('hidden');
+      if (detailTitle) detailTitle.textContent = 'Libreta de Equipo';
+      if (detailDesc) detailDesc.textContent = 'Aún no tienes objetos seleccionados.';
+      if (detailMeta) detailMeta.textContent = '';
+      detailActions?.classList.add('hidden');
+    }
+
     this.backpackGrid.innerHTML = '';
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 16; i++) {
       const key = player.backpack[i];
       const meta = key ? this.getItemMeta(key, ctx) : null;
+      const isSelected = Boolean(key && key === this.selectedItemKey);
       const cell = document.createElement('div');
-      cell.className = `bp-slot ${meta ? 'filled' : 'empty'}`;
+      cell.className = `bp-slot ${meta ? 'filled' : 'empty'}${isSelected ? ' selected' : ''}`;
 
       if (meta) {
         const draggable = key !== 'shells' && key !== 'vskAmmo' && key !== 'cloth' && key !== 'alcohol';
         cell.draggable = draggable;
-        if (!draggable) cell.style.cursor = 'default';
-        cell.innerHTML = `<span class="slot-icon">${meta.icon}</span><span class="slot-name">${meta.name}</span><span class="slot-count ${meta.badgeClass ?? ''}">${meta.badge}</span>`;
+        const imgHtml = meta.img
+          ? `<img class="nb-item-img" src="${meta.img}" alt="${meta.name}" />`
+          : `<span class="slot-icon">${meta.icon}</span>`;
+        cell.innerHTML = `${imgHtml}<span class="nb-item-count">${meta.badge}</span>`;
+        cell.addEventListener('click', () => {
+          this.selectedItemKey = key;
+          this.renderInventoryModal(ctx);
+        });
         if (draggable) {
           cell.addEventListener('dragstart', (e) => {
+            this.selectedItemKey = key;
             e.dataTransfer.setData('text/plain', JSON.stringify({ type: 'backpack', bpIdx: i, key }));
           });
         }
@@ -492,6 +819,18 @@ export class HUDManager {
         itemKey = null;
       }
       this.applySlotVisual(slotEl, i, itemKey, ctx);
+
+      slotEl.addEventListener('click', () => {
+        const sel = this.selectedItemKey;
+        const canEquip = sel && !['shells', 'vskAmmo', 'cloth', 'alcohol', 'meds'].includes(sel) && this.hasItem(sel, ctx);
+        if (canEquip) {
+          const prevIdx = player.hotbar.indexOf(sel);
+          if (prevIdx !== -1) player.hotbar[prevIdx] = null;
+          player.hotbar[i] = sel;
+        }
+        player.activeSlot = i;
+        this.renderInventoryModal(ctx);
+      });
 
       if (itemKey) {
         slotEl.draggable = true;

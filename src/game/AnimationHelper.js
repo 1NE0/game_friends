@@ -586,3 +586,46 @@ export function updateGroupGunTransform(group, gunData) {
     gunData.wrapper.rotation.set(-0.04, 0, 0);
   }
 }
+
+/**
+ * Adjunta un arco 3D ligero en la mano izquierda del personaje para 3ra persona y multijugador.
+ */
+export function attachBowToGroup(group) {
+  if (!group) return null;
+  let leftHand = null;
+  group.traverse((obj) => {
+    if (obj.isBone) {
+      const bn = obj.name.replace(/^mixamorig\d*:?/i, '').replace(/[:_\s]/g, '').toLowerCase();
+      if (bn === 'lefthand' && !leftHand) leftHand = obj;
+    }
+  });
+  if (!leftHand) return null;
+
+  const wrapper = new THREE.Group();
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b3e1b, roughness: 0.65 });
+  const gripMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.85 });
+  const stringMat = new THREE.MeshBasicMaterial({ color: 0xe5e7eb });
+
+  const limb = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.022, 6, 16, Math.PI * 0.92), woodMat);
+  limb.rotation.z = -Math.PI * 0.46;
+  limb.rotation.y = Math.PI / 2;
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.16, 8), gripMat);
+  grip.position.z = 0.45;
+  const stringMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.86, 5), stringMat);
+  stringMesh.position.z = 0.04;
+
+  wrapper.add(limb, grip, stringMesh);
+  wrapper.rotation.set(0.08, 0, 0.15);
+  wrapper.visible = false;
+  group.add(wrapper);
+  return { wrapper, leftHand };
+}
+
+export function updateGroupBowTransform(group, bowData) {
+  if (!group || !bowData?.wrapper || !bowData.wrapper.visible || !bowData.leftHand) return;
+  group.updateMatrixWorld(true);
+  bowData.leftHand.getWorldPosition(_tmpWorldL);
+  _tmpLocalL.copy(_tmpWorldL);
+  group.worldToLocal(_tmpLocalL);
+  bowData.wrapper.position.set(_tmpLocalL.x, _tmpLocalL.y, _tmpLocalL.z + 0.08);
+}
