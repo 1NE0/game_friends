@@ -52,9 +52,9 @@ function getSharedVfx() {
 
 class VillagorgonaGame {
   constructor() {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 0.85));
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       console.warn('WebGL context lost, intentando recuperar...');
@@ -324,25 +324,24 @@ class VillagorgonaGame {
     this.resolvedQuality = mode;
     const dpr = window.devicePixelRatio || 1;
     if (mode === 'fast') {
-      this.renderer.setPixelRatio(0.8);
+      this.renderer.setPixelRatio(0.7);
       this.renderer.shadowMap.enabled = false;
       this.renderer.shadowMap.autoUpdate = false;
-      this.camera.far = 96;
-      this.npcCullDistSq = 46 * 46;
+      this.camera.far = 82;
+      this.npcCullDistSq = 44 * 44;
     } else if (mode === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
-      this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.autoUpdate = true;
-      this.renderer.shadowMap.type = THREE.PCFShadowMap;
-      this.camera.far = 140;
-      this.npcCullDistSq = 80 * 80;
-    } else {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.15));
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.shadowMap.type = THREE.BasicShadowMap;
-      this.camera.far = 118;
-      this.npcCullDistSq = 68 * 68;
+      this.camera.far = 132;
+      this.npcCullDistSq = 76 * 76;
+    } else {
+      this.renderer.setPixelRatio(Math.min(dpr, 0.88));
+      this.renderer.shadowMap.enabled = false;
+      this.renderer.shadowMap.autoUpdate = false;
+      this.camera.far = 104;
+      this.npcCullDistSq = 58 * 58;
     }
     this.renderer.shadowMap.needsUpdate = true;
     this.camera.updateProjectionMatrix();
@@ -1757,7 +1756,7 @@ class VillagorgonaGame {
     // Pre-clonar demonios de horda en el mapa 1 para evitar tirones al despertar a Juancho
     let poolList = [];
     if (!this.world?.isMazeLevel) {
-      poolList = prewarmDemonPool(this.scene, this.world, 12);
+      poolList = prewarmDemonPool(this.scene, this.world, 6);
     } else {
       clearDemonPool();
     }
@@ -3274,16 +3273,16 @@ class VillagorgonaGame {
           }
         }
 
-        // Auto-ajuste dinámico de rendimiento si el equipo cae por debajo de 28 FPS en modo Auto
+        // Auto-ajuste dinámico de rendimiento si el equipo cae por debajo de 34 FPS en modo Auto
         if (this.qualitySetting === 'auto' && this.resolvedQuality !== 'fast') {
           this.fpsSampleTime += dt;
           this.fpsSampleFrames++;
-          if (this.fpsSampleTime >= 1.2) {
+          if (this.fpsSampleTime >= 1.0) {
             const avgFps = this.fpsSampleFrames / this.fpsSampleTime;
             this.fpsSampleTime = 0;
             this.fpsSampleFrames = 0;
-            this.lowFpsStreak = avgFps < 28 ? this.lowFpsStreak + 1 : 0;
-            if (this.lowFpsStreak >= 2) {
+            this.lowFpsStreak = avgFps < 34 ? this.lowFpsStreak + 1 : 0;
+            if (this.lowFpsStreak >= 1) {
               this.applyQualityMode('fast');
               this.hud.showToast('⚡ Modo fluido activado automáticamente para mejorar el rendimiento.', 4.0);
             }

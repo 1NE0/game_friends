@@ -164,11 +164,9 @@ export const MODEL_CATALOG = {
     rotationY: 0,
     yOffset: 0,
   },
-  bicycle: { url: '/models/bicycle.glb', scale: 1, rotationY: 0, yOffset: 0 },
   hut: { url: '/models/hut.glb', targetHeight: 5.2, scale: 1, rotationY: 0, yOffset: 0 },
   palisade: { url: '/models/palisade.glb', targetHeight: 3.4, scale: 1, rotationY: 0, yOffset: 0 },
   medicine: { url: '/models/medicine.glb', targetHeight: 0.45, scale: 1, rotationY: 0, yOffset: 0 },
-  tree: { url: '/models/tree.glb', scale: 1, rotationY: 0, yOffset: 0 },
   bush: { url: '/models/props/bush.glb', targetHeight: 1.5, scale: 1, rotationY: 0, yOffset: 0 },
   totem: { url: '/models/props/totem.glb', targetHeight: 4.3, scale: 1, rotationY: 0, yOffset: 0 },
   campfire: { url: '/models/props/campfire.glb', targetHeight: 0.75, scale: 1, rotationY: 0, yOffset: 0 },
@@ -444,7 +442,21 @@ function retargetMixamoClip(sourceRoot, sourceClip, clipName, targetRoot) {
 class ModelRegistry {
   constructor() {
     this.gltfLoader = new GLTFLoader();
-    this.fbxLoader = new FBXLoader();
+    const fbxManager = new THREE.LoadingManager();
+    const BLANK_PNG_URI =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    fbxManager.setURLModifier((url) => {
+      if (
+        url &&
+        !url.startsWith('blob:') &&
+        !url.startsWith('data:') &&
+        (/[A-Za-z]:[\\/]/.test(url) || /(?:^|\/)Users\//i.test(url) || /\.fbm[\\/]/i.test(url) || /SCP096\.jpg/i.test(url))
+      ) {
+        return BLANK_PNG_URI;
+      }
+      return url;
+    });
+    this.fbxLoader = new FBXLoader(fbxManager);
     this.textureLoader = new THREE.TextureLoader();
     this.cache = new Map();
     this.urlCache = new Map();
@@ -779,6 +791,7 @@ class ModelRegistry {
     try {
       const map = await this.textureLoader.loadAsync(textures.map);
       map.colorSpace = THREE.SRGBColorSpace;
+      this.clampTextureToMax(map, 1024);
       return new THREE.MeshStandardMaterial({
         map,
         roughness: 0.78,
@@ -787,6 +800,44 @@ class ModelRegistry {
     } catch {
       return null;
     }
+  }
+
+  disposeMaterialAndTextures(matOrArr) {
+    if (!matOrArr) return;
+    const mats = Array.isArray(matOrArr) ? matOrArr : [matOrArr];
+    const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap'];
+    for (const m of mats) {
+      if (!m) continue;
+      for (const k of texKeys) {
+        if (m[k]?.isTexture) {
+          try { m[k].dispose(); } catch {}
+        }
+      }
+      try { m.dispose?.(); } catch {}
+    }
+  }
+
+  clampTextureToMax(tex, maxDim = 1024) {
+    if (!tex?.isTexture || !tex.image) return;
+    const img = tex.image;
+    const w = img.width || img.naturalWidth || 0;
+    const h = img.height || img.naturalHeight || 0;
+    if (w <= maxDim && h <= maxDim) return;
+    if (w <= 0 || h <= 0) return;
+    try {
+      const scale = Math.min(maxDim / w, maxDim / h);
+      const nw = Math.max(1, Math.round(w * scale));
+      const nh = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = nw;
+      canvas.height = nh;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, nw, nh);
+      tex.image = canvas;
+      tex.anisotropy = 1;
+      tex.needsUpdate = true;
+    } catch {}
   }
 
   async tryLoad(key, cfg) {
@@ -835,7 +886,18 @@ class ModelRegistry {
           if (key === 'hut' && obj.geometry) {
             obj.geometry.computeVertexNormals();
           }
-          if (customMat) obj.material = customMat;
+          if (customMat) {
+            this.disposeMaterialAndTextures(obj.material);
+            obj.material = customMat;
+          } else if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (!m) continue;
+              for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap']) {
+                if (m[k]?.isTexture) this.clampTextureToMax(m[k], 1024);
+              }
+            }
+          }
         }
       });
 

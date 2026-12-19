@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -237,11 +238,21 @@ const server = http.createServer((req, res) => {
     const ext = path.extname(normalized).toLowerCase();
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
     const isCode = ext === '.html' || ext === '.js' || ext === '.css';
+    const compressible =
+      isCode || ext === '.json' || ext === '.svg' || ext === '.fbx' || ext === '.glb' || ext === '.gltf' || ext === '.wav';
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    const useGzip = compressible && stat.size > 1024 && /\bgzip\b/i.test(acceptEnc);
+
     const headers = {
       'Content-Type': mime,
-      'Content-Length': stat.size,
-      'Cache-Control': isCode ? 'no-cache, must-revalidate' : 'public, max-age=86400',
+      'Vary': 'Accept-Encoding',
+      'Cache-Control': isCode ? 'no-cache, must-revalidate' : 'public, max-age=604800',
     };
+    if (useGzip) {
+      headers['Content-Encoding'] = 'gzip';
+    } else {
+      headers['Content-Length'] = stat.size;
+    }
 
     if (req.method === 'HEAD') {
       res.writeHead(200, headers);
@@ -250,7 +261,12 @@ const server = http.createServer((req, res) => {
     }
 
     res.writeHead(200, headers);
-    fs.createReadStream(normalized).pipe(res);
+    const stream = fs.createReadStream(normalized);
+    if (useGzip) {
+      stream.pipe(zlib.createGzip({ level: 6 })).pipe(res);
+    } else {
+      stream.pipe(res);
+    }
   });
 });
 

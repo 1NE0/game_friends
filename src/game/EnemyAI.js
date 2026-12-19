@@ -1183,9 +1183,10 @@ export class EnemyAgent {
 
     // Si algún jugador lleva el Crucifijo colocado/equipado en la mano cerca (<16.5m), el cuadrúpedo grita (scream) y huye
     if (!this.scaredByCrucifix && this.quadPhase !== 'SCREAM') {
-      const holders = [player, ...companions].filter(
-        (a) => a && !a.dead && a.alive !== false && !a.isDog && (a.hasCrucifixActive?.() || a.hasCrucifixActive === true)
-      );
+      const holders = [player, ...companions].filter((a) => {
+        if (!a || a.dead || a.alive === false || a.isDog) return false;
+        return typeof a.hasCrucifixActive === 'function' ? a.hasCrucifixActive() : Boolean(a.hasCrucifixActive);
+      });
       for (const h of holders) {
         const dH = Math.hypot(h.position.x - this.position.x, h.position.z - this.position.z);
         if (dH <= 16.5) {

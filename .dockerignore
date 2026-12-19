@@ -9,3 +9,8 @@ public/models/hut/*.fbx
 public/models/palisade/*.fbx
 public/models/car/*.fbx
 public/models/car/*.png
+public/models/mighty_oak_trees.glb
+public/models/grass.glb
+public/models/forest
+public/models/sebas/*/*_character_mixamo.fbx
+public/models/enemy_demon/Meshy_AI_*

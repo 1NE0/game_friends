@@ -45,14 +45,17 @@ export class CompanionAgent {
     this.preferredAngle = (index * 2.1) + 1.4;
     this.preferredDist = 3.2 + index * 1.1;
 
-    // Linterna de cada compañero (se apaga automáticamente al ir en sigilo)
+    // Linterna real solo en el primer compañero para no multiplicar SpotLights en cada píxel de la GPU
     this.flashlightOn = true;
-    this.flashlight = new THREE.SpotLight(0xfff0cc, 9, 26, Math.PI / 5.5, 0.5, 1.3);
-    this.flashlightTarget = new THREE.Object3D();
-    if (this.group.parent) {
+    if (index === 0 && this.group.parent) {
+      this.flashlight = new THREE.SpotLight(0xfff0cc, 8.5, 24, Math.PI / 5.5, 0.5, 1.3);
+      this.flashlightTarget = new THREE.Object3D();
       this.group.parent.add(this.flashlight, this.flashlightTarget);
+      this.flashlight.target = this.flashlightTarget;
+    } else {
+      this.flashlight = { intensity: 0, position: new THREE.Vector3() };
+      this.flashlightTarget = { position: new THREE.Vector3() };
     }
-    this.flashlight.target = this.flashlightTarget;
 
     this.combatMode = false;
     this.isDog = false;

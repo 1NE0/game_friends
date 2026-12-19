@@ -127,8 +127,7 @@ export class MenuScene {
     this.moonSpot = new THREE.SpotLight(0x7c93d6, 11.5, 12, Math.PI * 0.24, 0.75, 1.4);
     this.moonSpot.position.set(-3.1, 2.45, -0.35);
     this.moonSpot.target.position.set(0.3, 0.1, 0.6);
-    this.moonSpot.castShadow = true;
-    this.moonSpot.shadow.mapSize.set(512, 512);
+    this.moonSpot.castShadow = false;
     s.add(this.moonSpot, this.moonSpot.target);
 
     const beamGeo = new THREE.ConeGeometry(1.75, 5.4, 24, 1, true);
