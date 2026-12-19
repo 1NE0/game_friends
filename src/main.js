@@ -122,6 +122,7 @@ class VillagorgonaGame {
     this.loadedMapId = 'rescue';
     this.micActive = false;
     this.micRecorder = null;
+    this.micSliceTimer = null;
     this.micStream = null;
     this.micAnalyser = null;
     this.micDataArray = null;
@@ -527,7 +528,7 @@ class VillagorgonaGame {
       return;
     }
     if (this.player.triggerVskReload()) {
-      soundSystem.playVskReload();
+      soundSystem.playVskReload(this.player.position);
       this.hud.showToast('Recargando Rifle VSK...', 1.6);
     }
   }
@@ -635,7 +636,7 @@ class VillagorgonaGame {
       return;
     }
     if (this.player.triggerShotgunReload()) {
-      soundSystem.playShotgunReload();
+      soundSystem.playShotgunReload(this.player.position);
       this.hud.showToast('Recargando escopeta...', 1.8);
     }
   }
@@ -1234,10 +1235,23 @@ class VillagorgonaGame {
       multiplayer.listRooms();
     });
 
+    soundSystem.setNetBroadcast((ev) => {
+      if (multiplayer.isActive) multiplayer.sendRelay('sound_event', ev);
+    });
+    soundSystem.onVoiceToast = (toast) => {
+      if (toast && this.hud) this.hud.showToast(toast, 3.0);
+    };
+
     multiplayer.on('room_error', (msg) => showErr(msg));
     multiplayer.on('rooms_list', (rooms) => this.renderRoomsList(rooms));
     multiplayer.on('room_update', (room) => this.renderMpRoom(room));
     multiplayer.on('game_started', () => this.startMultiplayerGame());
+
+    multiplayer.on('net:sound_event', ({ data }) => {
+      if (data && (this.state === 'PLAYING' || this.state === 'INTRO' || this.state === 'VICTORY')) {
+        soundSystem.playFromNetwork(data);
+      }
+    });
 
     multiplayer.on('net:player_state', ({ from, data }) => {
       const rp = this.remotePlayers.get(from);
@@ -1253,7 +1267,7 @@ class VillagorgonaGame {
         soundSystem.playVskShot(origin);
       } else {
         this.spawnShotgunPellets(origin, dir, 6);
-        soundSystem.playSfx('shotgun_fire', 0.65, 0.16, origin);
+        soundSystem.playSfx('shotgun_fire', 0.65, 0.16, origin, { sync: false });
       }
     });
 
@@ -1296,7 +1310,7 @@ class VillagorgonaGame {
       if (!data || data.targetId !== multiplayer.selfId) return;
       const res = this.player.consumeCrucifixUse();
       if (res?.burned) {
-        soundSystem.playCrucifixBurn();
+        soundSystem.playCrucifixBurn(this.player.position);
         this.hud.showToast('🔥 ¡El Crucifijo ardió en llamas tras su 3er uso y se consumió por completo!', 4.2);
       } else if (res) {
         this.hud.showToast(`✝️ ¡El Crucifijo espantó al Acechador! (Te quedan ${res.remaining}/3 usos)`, 3.4);
@@ -1343,15 +1357,11 @@ class VillagorgonaGame {
         return;
       }
       if (!data?.audio) return;
-      try {
-        const audio = new Audio(data.audio);
-        audio.volume = Math.max(0, Math.min(1, 0.85 * soundSystem.voiceVolume * soundSystem.masterVolume));
-        audio.play().catch(() => {});
-        if (rp?.speakSprite) {
-          rp.speakSprite.visible = true;
-          setTimeout(() => { if (rp.speakSprite) rp.speakSprite.visible = false; }, 600);
-        }
-      } catch {}
+      soundSystem.playRemoteVoiceAudio(from, data.audio, this.state === 'PLAYING' ? rp?.position : null);
+      if (rp?.speakSprite) {
+        rp.speakSprite.visible = true;
+        setTimeout(() => { if (rp.speakSprite) rp.speakSprite.visible = false; }, 600);
+      }
     });
   }
 
@@ -1394,7 +1404,9 @@ class VillagorgonaGame {
     if (this.micActive) {
       this.micActive = false;
       this.localVoiceLevel = 0;
-      try { this.micRecorder?.stop(); } catch {}
+      clearTimeout(this.micSliceTimer);
+      this.micSliceTimer = null;
+      try { if (this.micRecorder?.state === 'recording') this.micRecorder.stop(); } catch {}
       try { this.micAudioCtx?.close(); } catch {}
       this.micStream?.getTracks()?.forEach((t) => t.stop());
       this.micRecorder = null;
@@ -1430,35 +1442,51 @@ class VillagorgonaGame {
       } catch {}
 
       this.updateMicButtonsUi();
-      const recorder = new MediaRecorder(stream);
-      this.micRecorder = recorder;
-      recorder.ondataavailable = (ev) => {
-        if (!ev.data || ev.data.size < 120 || !this.micActive) return;
-        if (this.state === 'PLAYING' && this.player?.isDog) {
-          const now = performance.now();
-          if (now - this.lastMicBarkTs > 1200) {
-            this.lastMicBarkTs = now;
-            this.player.triggerBark();
-            if (multiplayer.isActive) {
-              multiplayer.sendRelay('dog_bark', {
-                x: +this.player.position.x.toFixed(2),
-                y: +this.player.position.y.toFixed(2),
-                z: +this.player.position.z.toFixed(2),
-              });
+      const startSlice = () => {
+        if (!this.micActive || !this.micStream) return;
+        const chunks = [];
+        const recorder = new MediaRecorder(this.micStream);
+        this.micRecorder = recorder;
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.onstop = () => {
+          if (!this.micActive) return;
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+          if (blob.size >= 180) {
+            if (this.state === 'PLAYING' && this.player?.isDog) {
+              const now = performance.now();
+              if (now - this.lastMicBarkTs > 1200) {
+                this.lastMicBarkTs = now;
+                this.player.triggerBark();
+                if (multiplayer.isActive) {
+                  multiplayer.sendRelay('dog_bark', {
+                    x: +this.player.position.x.toFixed(2),
+                    y: +this.player.position.y.toFixed(2),
+                    z: +this.player.position.z.toFixed(2),
+                  });
+                }
+              }
+            } else if (multiplayer.isActive) {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                if (typeof reader.result === 'string' && (!this.player?.isDog || this.state === 'MENU')) {
+                  multiplayer.sendRelay('voice_audio', { audio: reader.result });
+                }
+              };
+              reader.readAsDataURL(blob);
             }
           }
-          return;
-        }
-        if (!multiplayer.isActive) return;
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          if (typeof reader.result === 'string' && (!this.player?.isDog || this.state === 'MENU')) {
-            multiplayer.sendRelay('voice_audio', { audio: reader.result });
-          }
+          if (this.micActive) startSlice();
         };
-        reader.readAsDataURL(ev.data);
+        recorder.start();
+        this.micSliceTimer = setTimeout(() => {
+          if (recorder.state === 'recording') {
+            try { recorder.stop(); } catch {}
+          }
+        }, 420);
       };
-      recorder.start(350);
+      startSlice();
       if (!silentToast) this.hud.showToast('🎙️ Micrófono activado (presiona T para silenciar).', 2.8);
     } catch {
       this.micActive = false;
@@ -1712,7 +1740,7 @@ class VillagorgonaGame {
         if (!holder || holder === this.player) {
           const res = this.player.consumeCrucifixUse();
           if (res?.burned) {
-            soundSystem.playCrucifixBurn();
+            soundSystem.playCrucifixBurn(this.player.position);
             this.hud.showToast('🔥 ¡El Crucifijo ardió en llamas tras su 3er uso y se consumió por completo!', 4.2);
           } else if (res) {
             this.hud.showToast(`✝️ ¡El Crucifijo espantó al Acechador! (Te quedan ${res.remaining}/3 usos)`, 3.4);
@@ -2632,26 +2660,23 @@ class VillagorgonaGame {
         this.hud.setInteractPrompt(`Hablar con ${c.name}`);
         this.pendingAction = () => {
           if (c.name === 'Wiliam') {
-            soundSystem.playVoice('que_miras', 1.5, 0.95);
-            this.hud.showToast('Wiliam: "¿Qué miras, pues...?"', 3.5);
+            const msg = 'Wiliam: "¿Qué miras, pues...?"';
+            soundSystem.playVoice('que_miras', 1.5, 0.95, c.position, { toast: msg });
+            this.hud.showToast(msg, 3.5);
           } else if (c.name === 'Albeiro') {
             const clip = Math.random() < 0.5 ? 'a_que_mira' : 'a_arriero';
-            soundSystem.playVoice(clip, 1.5, 0.95, c.position);
-            this.hud.showToast(
-              clip === 'a_que_mira'
-                ? 'Albeiro: "¿Qué mira, sapo? ¿No que muy gei?"'
-                : 'Albeiro: "Arriero somos y en el camino nos encontramos."',
-              3.5
-            );
+            const msg = clip === 'a_que_mira'
+              ? 'Albeiro: "¿Qué mira, sapo? ¿No que muy gei?"'
+              : 'Albeiro: "Arriero somos y en el camino nos encontramos."';
+            soundSystem.playVoice(clip, 1.5, 0.95, c.position, { toast: msg });
+            this.hud.showToast(msg, 3.5);
           } else if (c.name === 'Brayan') {
             const clip = Math.random() < 0.5 ? 'b_camino' : 'b_jueputa';
-            soundSystem.playVoice(clip, 1.5, 0.95, c.position);
-            this.hud.showToast(
-              clip === 'b_camino'
-                ? 'Brayan: "Si seguimos este camino llegamos..."'
-                : 'Brayan: "¡Noo jueputa pana!"',
-              3.5
-            );
+            const msg = clip === 'b_camino'
+              ? 'Brayan: "Si seguimos este camino llegamos..."'
+              : 'Brayan: "¡Noo jueputa pana!"';
+            soundSystem.playVoice(clip, 1.5, 0.95, c.position, { toast: msg });
+            this.hud.showToast(msg, 3.5);
           } else {
             this.hud.showToast(c.line, 5);
           }
@@ -2801,14 +2826,26 @@ class VillagorgonaGame {
     }
   }
 
+  getHumanPlayers() {
+    const list = [];
+    if (this.player && !this.player.dead) list.push(this.player);
+    for (const rp of this.remotePlayers.values()) {
+      if (rp && rp.alive !== false && rp.position) list.push(rp);
+    }
+    return list;
+  }
+
+  getNearestHumanDist(pos) {
+    let minD = Infinity;
+    for (const h of this.getHumanPlayers()) {
+      const d = pos.distanceTo(h.position);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  }
+
   checkStoryTriggers() {
     const p = this.player.position;
-
-    // Al entrar Sebas al sendero del bosque, los compañeros se unen automáticamente
-    if (!this.companionsJoined && p.z < 270) {
-      this.companionsJoined = true;
-      this.setCompanionsFollow(true, true);
-    }
 
     if (!this.passedSign && p.z < 61) {
       this.passedSign = true;
@@ -2818,12 +2855,21 @@ class VillagorgonaGame {
       );
     }
 
-    // Disparadores de voz propios de Wiliam (solo si está cerca <= 20m para no oírlo a lo lejos)
+    // Solo la autoridad (modo solo o anfitrión) dispara eventos de IA/voces de bots y los sincroniza por red
+    if (multiplayer.isActive && !multiplayer.isHost) return;
+
+    // Al entrar algún jugador al sendero del bosque, los compañeros se unen automáticamente
+    if (!this.companionsJoined && this.getHumanPlayers().some((h) => h.position.z < 270)) {
+      this.companionsJoined = true;
+      this.setCompanionsFollow(true, true);
+    }
+
+    // Disparadores de voz propios de Wiliam (si algún humano está cerca <= 20m)
     if (this.wiliam && this.wiliam.alive && !this.wiliam.beingCarried) {
       const w = this.wiliam;
-      const distToSebas = w.position.distanceTo(p);
-      if (distToSebas <= 20) {
-        const vol = THREE.MathUtils.clamp(1 - distToSebas / 22, 0.15, 0.95);
+      const distToHuman = this.getNearestHumanDist(w.position);
+      if (distToHuman <= 20) {
+        const vol = 0.95;
 
         if (!this.enteredForest && w.position.z < 266) {
           this.enteredForest = true;
@@ -2832,14 +2878,16 @@ class VillagorgonaGame {
 
         if (!this.sawVillage && w.position.z < 46) {
           this.sawVillage = true;
-          if (soundSystem.playVoice('por_aqui', 30, vol, w.position)) {
-            this.hud.showToast('Wiliam: "Yo creo que es por aquí..."', 3.5);
+          const msg = 'Wiliam: "Yo creo que es por aquí..."';
+          if (soundSystem.playVoice('por_aqui', 30, vol, w.position, { toast: msg })) {
+            this.hud.showToast(msg, 3.5);
           }
         }
 
         if (w.sprinting && !this.wasWiliamSprinting) {
-          if (soundSystem.playVoice('arriado', 10, vol)) {
-            this.hud.showToast('Wiliam: "¡Uy, quítense que voy arriado!"', 2.8);
+          const msg = 'Wiliam: "¡Uy, quítense que voy arriado!"';
+          if (soundSystem.playVoice('arriado', 10, vol, w.position, { toast: msg })) {
+            this.hud.showToast(msg, 2.8);
           }
         }
         this.wasWiliamSprinting = w.sprinting;
@@ -2856,8 +2904,9 @@ class VillagorgonaGame {
             const dot = (dx * wLookX + dz * wLookZ) / Math.max(0.001, dist);
             if (dot > 0.2 || dist < 12) {
               this.seenEnemies.add(enemy.id);
-              if (soundSystem.playVoice('que_es_eso', 4.5, vol)) {
-                this.hud.showToast('Wiliam: "¡Uy marica, qué es eso?!"', 3.0);
+              const msg = 'Wiliam: "¡Uy marica, qué es eso?!"';
+              if (soundSystem.playVoice('que_es_eso', 4.5, vol, w.position, { toast: msg })) {
+                this.hud.showToast(msg, 3.0);
               }
               break;
             }
@@ -2869,8 +2918,9 @@ class VillagorgonaGame {
           if (m.collected || this.spottedMeds.has(m.id)) continue;
           if (Math.hypot(w.position.x - m.x, w.position.z - m.z) < 6.5) {
             this.spottedMeds.add(m.id);
-            if (soundSystem.playVoice('sirve_pa_algo', 4.5, vol)) {
-              this.hud.showToast('Wiliam: "Pa mí que eso sirve pa algo..."', 3.2);
+            const msg = 'Wiliam: "Pa mí que eso sirve pa algo..."';
+            if (soundSystem.playVoice('sirve_pa_algo', 4.5, vol, w.position, { toast: msg })) {
+              this.hud.showToast(msg, 3.2);
             }
             break;
           }
@@ -2881,32 +2931,36 @@ class VillagorgonaGame {
           (e) => (e.state === 'SUSPICIOUS' || e.state === 'ALERT') && e.position.distanceTo(w.position) < 25
         );
         if (anyDanger) {
-          if (soundSystem.playVoice('cuidado', 14, vol)) {
-            this.hud.showToast('Wiliam: "¡Hey, cuidado marica!"', 2.8);
+          const msg = 'Wiliam: "¡Hey, cuidado marica!"';
+          if (soundSystem.playVoice('cuidado', 14, vol, w.position, { toast: msg })) {
+            this.hud.showToast(msg, 2.8);
           }
         }
 
         // "Esos maricas tan feos" al ver 2+ indígenas en la aldea
         if (!this.sawMultipleUgly && this.seenEnemies.size >= 2 && w.position.z < 30) {
           this.sawMultipleUgly = true;
-          if (soundSystem.playVoice('tan_feos', 30, vol)) {
-            this.hud.showToast('Wiliam: "Esos maricas tan feos..."', 3.2);
+          const msg = 'Wiliam: "Esos maricas tan feos..."';
+          if (soundSystem.playVoice('tan_feos', 30, vol, w.position, { toast: msg })) {
+            this.hud.showToast(msg, 3.2);
           }
         }
 
         // "¿Ve, y Juancho?" al acercarse al Ranchón del Noroeste donde está sedado
         if (!this.askedAboutJuancho && this.friend.state === 'SEDATED' && w.position.distanceTo(this.friend.position) < 24) {
           this.askedAboutJuancho = true;
-          if (soundSystem.playVoice('ve_y_juancho', 30, vol)) {
-            this.hud.showToast('Wiliam: "¿Ve, y Juancho?!"', 3.5);
+          const msg = 'Wiliam: "¿Ve, y Juancho?!"';
+          if (soundSystem.playVoice('ve_y_juancho', 30, vol, w.position, { toast: msg })) {
+            this.hud.showToast(msg, 3.5);
           }
         }
 
         // Comentario ambiental de hambre tras explorar un buen rato en calma
         if (!this.saidHungry && this.elapsedTime > 48 && !anyDanger) {
           this.saidHungry = true;
-          if (soundSystem.playVoice('tengo_hambre', 30, vol)) {
-            this.hud.showToast('Wiliam: "No marica, tengo un hambre..."', 3.2);
+          const msg = 'Wiliam: "No marica, tengo un hambre..."';
+          if (soundSystem.playVoice('tengo_hambre', 30, vol, w.position, { toast: msg })) {
+            this.hud.showToast(msg, 3.2);
           }
         }
       } else {
@@ -2916,19 +2970,20 @@ class VillagorgonaGame {
       // Reacción de Wiliam al recibir golpes
       if (w.health < this.lastWiliamHp) {
         const hitClip = Math.random() < 0.5 ? 'w_me_pego' : 'w_quejido';
-        if (soundSystem.playVoice(hitClip, 3.5, vol) && hitClip === 'w_me_pego') {
-          this.hud.showToast('Wiliam: "¡Me acabo de pegar ese gonorrea!"', 2.8);
+        const msg = hitClip === 'w_me_pego' ? 'Wiliam: "¡Me acabo de pegar ese gonorrea!"' : null;
+        if (soundSystem.playVoice(hitClip, 3.5, 0.95, w.position, { toast: msg }) && msg) {
+          this.hud.showToast(msg, 2.8);
         }
       }
       this.lastWiliamHp = w.health;
     }
 
-    // Disparadores de voz de Albeiro (solo si está cerca <= 20m)
+    // Disparadores de voz de Albeiro (si algún humano está cerca <= 20m)
     const albeiro = this.companions.find((c) => c.name === 'Albeiro');
     if (albeiro && albeiro.alive && !albeiro.beingCarried) {
-      const dAlb = albeiro.position.distanceTo(this.player.position);
+      const dAlb = this.getNearestHumanDist(albeiro.position);
       if (dAlb <= 20) {
-        const albVol = THREE.MathUtils.clamp(1 - dAlb / 22, 0.15, 0.95);
+        const albVol = 0.95;
         if (albeiro.sprinting && !this.wasAlbeiroSprinting) {
           soundSystem.playVoice('a_arriado', 12, albVol, albeiro.position);
         }
@@ -2938,30 +2993,34 @@ class VillagorgonaGame {
         } else if (albeiro.position.z < 36 && albeiro.position.z > 18 && Math.random() < 0.015) {
           soundSystem.playVoice('a_vamos_pa_dentro', 25, albVol, albeiro.position);
         } else if (this.enemies.some((e) => !e.dead && e.position.distanceTo(albeiro.position) < 20)) {
-          if (soundSystem.playVoice('a_que_es_eso', 16, albVol, albeiro.position)) {
-            this.hud.showToast('Albeiro: "¡Marica, qué es eso?!"', 2.6);
+          const msg = 'Albeiro: "¡Marica, qué es eso?!"';
+          if (soundSystem.playVoice('a_que_es_eso', 16, albVol, albeiro.position, { toast: msg })) {
+            this.hud.showToast(msg, 2.6);
           }
         }
       }
     }
 
-    // Disparadores de voz de Brayan (solo si está cerca <= 20m)
+    // Disparadores de voz de Brayan (si algún humano está cerca <= 20m)
     const brayan = this.companions.find((c) => c.name === 'Brayan');
     if (brayan && brayan.alive && !brayan.beingCarried) {
-      const dBr = brayan.position.distanceTo(this.player.position);
+      const dBr = this.getNearestHumanDist(brayan.position);
       if (dBr <= 20) {
-        const brVol = THREE.MathUtils.clamp(1 - dBr / 22, 0.15, 0.95);
+        const brVol = 0.95;
         if (brayan.position.z < 245 && brayan.position.z > 90 && Math.random() < 0.01) {
-          if (soundSystem.playVoice('b_camino', 28, brVol, brayan.position)) {
-            this.hud.showToast('Brayan: "Si seguimos este camino llegamos..."', 3.0);
+          const msg = 'Brayan: "Si seguimos este camino llegamos..."';
+          if (soundSystem.playVoice('b_camino', 28, brVol, brayan.position, { toast: msg })) {
+            this.hud.showToast(msg, 3.0);
           }
         } else if (brayan.position.z < 26 && this.friend.state === 'SEDATED' && Math.random() < 0.015) {
-          if (soundSystem.playVoice('b_donde_juancho', 28, brVol, brayan.position)) {
-            this.hud.showToast('Brayan: "Vee, ¿y dónde está Juancho, marica?"', 3.0);
+          const msg = 'Brayan: "Vee, ¿y dónde está Juancho, marica?"';
+          if (soundSystem.playVoice('b_donde_juancho', 28, brVol, brayan.position, { toast: msg })) {
+            this.hud.showToast(msg, 3.0);
           }
         } else if (this.enemies.some((e) => !e.dead && e.position.distanceTo(brayan.position) < 20)) {
-          if (soundSystem.playVoice('b_mira_eso', 16, brVol, brayan.position)) {
-            this.hud.showToast('Brayan: "¡Ay marica, mira eso!"', 2.8);
+          const msg = 'Brayan: "¡Ay marica, mira eso!"';
+          if (soundSystem.playVoice('b_mira_eso', 16, brVol, brayan.position, { toast: msg })) {
+            this.hud.showToast(msg, 2.8);
           }
         }
         if (brayan.health < this.lastBrayanHp) {
@@ -3068,11 +3127,16 @@ class VillagorgonaGame {
       }
     }
 
-    // Sonidos ambientales aleatorios (crujidos, gritos lejanos, ramas, susurros)
-    this.ambientHorrorTimer -= dt;
-    if (this.ambientHorrorTimer <= 0) {
-      this.ambientHorrorTimer = 18 + Math.random() * 16;
-      soundSystem.playRandomHorrorAmbience(this.player.position, this.player.yaw);
+    // Sonidos ambientales aleatorios (solo autoridad/anfitrión elige y emite para que todos escuchen lo mismo)
+    if (!multiplayer.isActive || multiplayer.isHost) {
+      this.ambientHorrorTimer -= dt;
+      if (this.ambientHorrorTimer <= 0) {
+        this.ambientHorrorTimer = 18 + Math.random() * 16;
+        const humans = this.getHumanPlayers();
+        const anchor = humans.length ? humans[Math.floor(Math.random() * humans.length)] : this.player;
+        const yaw = anchor === this.player ? this.player.yaw : (anchor.group?.rotation?.y || 0);
+        soundSystem.playRandomHorrorAmbience(anchor.position, yaw);
+      }
     }
   }
 
@@ -3109,7 +3173,7 @@ class VillagorgonaGame {
 
         const isAuthority = !multiplayer.isActive || multiplayer.isHost;
         if (isAuthority) {
-          this.friend.update(dt, this.player);
+          this.friend.update(dt, this.player, [...this.remotePlayers.values()]);
 
           for (const comp of this.companions) {
             comp.update(

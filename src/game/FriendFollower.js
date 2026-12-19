@@ -77,7 +77,7 @@ export class FriendFollower {
     return 'HIT';
   }
 
-  update(dt, player) {
+  update(dt, player, remotePlayers = []) {
     this.animTime += dt;
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     if (this.voiceTimer > 0) this.voiceTimer = Math.max(0, this.voiceTimer - dt);
@@ -101,7 +101,12 @@ export class FriendFollower {
       this.currentAnimState = 'sleeping';
       updateCharacterAnimation(this.instance, { state: 'sleeping', time: this.animTime, dt });
       this.group.position.copy(this.position);
-      const dToP = Math.hypot(player.position.x - this.position.x, player.position.z - this.position.z);
+      let dToP = Math.hypot(player.position.x - this.position.x, player.position.z - this.position.z);
+      for (const rp of remotePlayers) {
+        if (!rp?.position) continue;
+        const dRp = Math.hypot(rp.position.x - this.position.x, rp.position.z - this.position.z);
+        if (dRp < dToP) dToP = dRp;
+      }
       if (dToP < 24 && this.voiceTimer <= 0) {
         this.voiceTimer = 13 + Math.random() * 10;
         if (Math.random() < 0.65) {

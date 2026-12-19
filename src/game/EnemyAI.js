@@ -683,7 +683,7 @@ export class EnemyAgent {
 
     if (prevState !== this.state) {
       if ((this.state === 'SUSPICIOUS' || this.state === 'SEARCH') && prevState === 'PATROL') {
-        soundSystem.playSuspicious();
+        soundSystem.playSuspicious(this.position);
       } else if (this.state === 'ALERT') {
         if (this.isTransformed) {
           this.tryTriggerDemonTaunt(player, true);

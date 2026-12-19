@@ -92,6 +92,39 @@ class SoundSystem {
     this.masterVolume = 0.85;
     this.voiceVolume = 0.9;
     this.masterGain = null;
+    this.netBroadcast = null;
+    this.suppressNetBroadcast = false;
+    this.onVoiceToast = null;
+    this.peerVoiceState = new Map();
+  }
+
+  setNetBroadcast(fn) {
+    this.netBroadcast = typeof fn === 'function' ? fn : null;
+  }
+
+  emitNetSound(payload) {
+    if (!this.netBroadcast || this.suppressNetBroadcast || !payload) return;
+    const msg = { ...payload };
+    if (msg.pos) {
+      msg.pos = {
+        x: Number((msg.pos.x ?? 0).toFixed(2)),
+        y: Number((msg.pos.y ?? 0).toFixed(2)),
+        z: Number((msg.pos.z ?? 0).toFixed(2)),
+      };
+    }
+    if (msg.farPos) {
+      msg.farPos = {
+        x: Number((msg.farPos.x ?? 0).toFixed(2)),
+        y: Number((msg.farPos.y ?? 0).toFixed(2)),
+        z: Number((msg.farPos.z ?? 0).toFixed(2)),
+      };
+    }
+    this.netBroadcast(msg);
+  }
+
+  isWithinListenerRange(pos, maxDistance = 36) {
+    if (!pos || !this.listenerPos) return true;
+    return Math.hypot(pos.x - this.listenerPos.x, pos.z - this.listenerPos.z) <= maxDistance;
   }
 
   setMasterVolume(vol) {
@@ -187,10 +220,7 @@ class SoundSystem {
     } = {}
   ) {
     if (this.muted || !pos) return false;
-    if (this.listenerPos) {
-      const dist = Math.hypot(pos.x - this.listenerPos.x, pos.z - this.listenerPos.z);
-      if (dist > maxDistance) return false;
-    }
+    if (!this.isWithinListenerRange(pos, maxDistance)) return false;
     if (!this.isChannelAvailable(channel)) return false;
 
     const ctx = this.ensureContext();
@@ -266,7 +296,7 @@ class SoundSystem {
     }
   }
 
-  playSfx(key, volume = 0.85, cooldownSec = 0, pos = null) {
+  playSfx(key, volume = 0.85, cooldownSec = 0, pos = null, { sync = true, maxDistance = 46 } = {}) {
     if (this.muted) return false;
     const base = this.preloadedSfx.get(key);
     if (!base) return false;
@@ -278,8 +308,12 @@ class SoundSystem {
       this.voiceCooldowns.set(`sfx_${key}`, now);
     }
 
+    if (sync && !this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'sfx', key, volume, pos, maxDistance });
+    }
+
     if (pos && SFX_CLIPS[key]) {
-      return this.playSpatialUrl(SFX_CLIPS[key], pos, { volume, refDistance: 6, maxDistance: 46 });
+      return this.playSpatialUrl(SFX_CLIPS[key], pos, { volume, refDistance: 6, maxDistance });
     }
 
     const inst = base.cloneNode();
@@ -310,9 +344,9 @@ class SoundSystem {
     }
   }
 
-  playVoice(key, cooldownSec = 3, volume = 0.9, pos = null) {
+  playVoice(key, cooldownSec = 3, volume = 0.9, pos = null, { sync = true, toast = null, maxDistance = null } = {}) {
     if (this.muted) return false;
-    if (this.activeSpeaker || !this.isChannelAvailable('voice')) return false;
+    if (!this.isChannelAvailable('voice')) return false;
     const audio = this.preloadedVoices.get(key);
     if (!audio) return false;
 
@@ -320,14 +354,30 @@ class SoundSystem {
     const last = this.voiceCooldowns.get(key) ?? -999;
     if (now - last < cooldownSec) return false;
 
+    const resolvedMaxDist = maxDistance ?? (key.startsWith('j_') ? 26 : 22);
     const speaker = this.getSpeakerForKey(key);
     const effectiveVol = Math.max(0, Math.min(1.3, volume * this.voiceVolume));
+
+    this.voiceCooldowns.set(key, now);
+    if (sync && !this.suppressNetBroadcast) {
+      this.channelCooldowns.set('voice', now + 2.5);
+      this.emitNetSound({
+        type: 'voice',
+        key,
+        volume: Math.min(1.0, volume),
+        pos,
+        maxDistance: resolvedMaxDist,
+        toast,
+      });
+    }
+
+    if (this.activeSpeaker) return !sync;
+
     if (pos && VOICE_CLIPS[key]) {
-      const maxDistance = key.startsWith('j_') ? 26 : 20;
       const started = this.playSpatialUrl(VOICE_CLIPS[key], pos, {
         volume: effectiveVol,
         refDistance: 3.5,
-        maxDistance,
+        maxDistance: resolvedMaxDist,
         channel: 'voice',
         channelCooldownSec: 2.2,
         onEnded: () => {
@@ -335,12 +385,12 @@ class SoundSystem {
         },
       });
       if (!started) return false;
-      this.voiceCooldowns.set(key, now);
       this.activeSpeaker = speaker;
+      if (toast && this.suppressNetBroadcast) this.onVoiceToast?.(toast);
       return true;
     }
-    this.voiceCooldowns.set(key, now);
     this.activeSpeaker = speaker;
+    if (toast && this.suppressNetBroadcast) this.onVoiceToast?.(toast);
     if (this.currentVoice && this.currentVoice !== audio) {
       try {
         this.currentVoice.pause();
@@ -402,7 +452,7 @@ class SoundSystem {
   playFootstep(crouching = false) {
     const key = crouching ? 'step_crouch' : 'step_grass';
     const vol = crouching ? 0.36 : 0.52;
-    if (!this.playSfx(key, vol, 0.14)) {
+    if (!this.playSfx(key, vol, 0.14, null, { sync: false })) {
       this.playTone({
         freq: crouching ? 95 : 135,
         endFreq: 55,
@@ -419,11 +469,19 @@ class SoundSystem {
     setTimeout(() => this.playTone({ freq: 783.99, duration: 0.22, type: 'sine', gain: 0.12 }), 160);
   }
 
-  playSuspicious() {
+  playSuspicious(pos = null) {
     // Crujido orgánico breve en la maleza (sin pitidos electrónicos)
+    const now = performance.now() / 1000;
+    const last = this.voiceCooldowns.get('sfx_suspicious') ?? -999;
+    if (now - last < 1.2) return;
+    this.voiceCooldowns.set('sfx_suspicious', now);
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'suspicious', pos });
+    }
     const ctx = this.ensureContext();
     if (!ctx || this.muted) return;
-    this.playFilteredNoise({ duration: 0.08, freqStart: 950, freqEnd: 420, q: 2.2, gain: 0.08 });
+    if (pos && !this.isWithinListenerRange(pos, 26)) return;
+    this.playFilteredNoise({ duration: 0.08, freqStart: 950, freqEnd: 420, q: 2.2, gain: 0.08, worldPos: pos, maxDistance: 26 });
   }
 
   createSpatialPanner(worldPos, maxDistance = 32) {
@@ -515,6 +573,9 @@ class SoundSystem {
   }
 
   playVictory() {
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'victory' });
+    }
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((f, idx) => {
       setTimeout(() => this.playTone({ freq: f, duration: 0.35, type: 'sine', gain: 0.15 }), idx * 120);
@@ -555,8 +616,8 @@ class SoundSystem {
     this.playTone({ freq: 88, endFreq: 26, duration: 0.22, type: 'sawtooth', gain: 0.35 });
   }
 
-  playShotgunReload() {
-    this.playSfx('shotgun_reload', 0.8);
+  playShotgunReload(pos = null) {
+    this.playSfx('shotgun_reload', 0.8, 0.35, pos, { maxDistance: 18 });
   }
 
   playVskShot(worldPos = null) {
@@ -603,7 +664,11 @@ class SoundSystem {
     osc.stop(now + 0.085);
   }
 
-  playVskReload() {
+  playVskReload(pos = null) {
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'vsk_reload', pos });
+    }
+    if (pos && !this.isWithinListenerRange(pos, 18)) return;
     this.playTone({ freq: 420, endFreq: 680, duration: 0.12, type: 'square', gain: 0.14 });
     setTimeout(() => {
       if (!this.muted) this.playTone({ freq: 560, endFreq: 310, duration: 0.1, type: 'triangle', gain: 0.16 });
@@ -614,16 +679,14 @@ class SoundSystem {
     if (!this.isChannelAvailable('demon_voice')) return false;
     const keys = ['demon_roar', 'demon_roar_2', 'demon_roar_3', 'demon_growl_2', 'demon_giant_roar'];
     const pick = keys[Math.floor(Math.random() * keys.length)];
+    const now = performance.now() / 1000;
+    this.channelCooldowns.set('demon_voice', now + Math.max(1.2, cooldownSec));
     return this.playSfx(pick, 0.85, cooldownSec, pos);
   }
 
   playDemonTaunt(kind, pos, { prob = 0.34, minInterval = 8.5, clipCooldown = 26, maxDistance = 26 } = {}) {
     if (this.muted || !pos) return false;
     if (!this.isChannelAvailable('demon_voice')) return false;
-    if (this.listenerPos) {
-      const dist = Math.hypot(pos.x - this.listenerPos.x, pos.z - this.listenerPos.z);
-      if (dist > maxDistance) return false;
-    }
     if (Math.random() > prob) return false;
 
     const pools = {
@@ -647,18 +710,31 @@ class SoundSystem {
     const url = SFX_CLIPS[pick];
     if (!url) return false;
 
-    const ok = this.playSpatialUrl(url, pos, {
+    this.voiceCooldowns.set(pick, now);
+    this.lastDemonClipKey = pick;
+    this.channelCooldowns.set('demon_voice', now + minInterval);
+
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({
+        type: 'spatial_url',
+        key: pick,
+        url,
+        pos,
+        volume: 0.95,
+        refDistance: 4,
+        maxDistance,
+        channel: 'demon_voice',
+        channelCooldownSec: minInterval,
+      });
+    }
+
+    return this.playSpatialUrl(url, pos, {
       volume: 0.95,
       refDistance: 4,
       maxDistance,
       channel: 'demon_voice',
       channelCooldownSec: minInterval,
     });
-    if (ok) {
-      this.voiceCooldowns.set(pick, now);
-      this.lastDemonClipKey = pick;
-    }
-    return ok;
   }
 
   playEnemyHit({ isBoss = false, isTransformed = false, pos = null } = {}) {
@@ -807,11 +883,15 @@ class SoundSystem {
   }
 
   playWitchSpell(isTransform = false, worldPos = null) {
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'witch_spell', isTransform: Boolean(isTransform), pos: worldPos });
+    }
     const ctx = this.ensureContext();
-    if (!ctx) return;
+    if (!ctx || this.muted) return;
+    if (worldPos && !this.isWithinListenerRange(worldPos, 36)) return;
     const now = ctx.currentTime;
     const out = this.getOutputNode();
-    const dest = worldPos ? this.createSpatialPanner?.(worldPos) || out : out;
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos, 36) || out : out;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -831,6 +911,13 @@ class SoundSystem {
 
   playQuadrupedStalk(worldPos = null) {
     if (this.muted) return;
+    const now = performance.now() / 1000;
+    const last = this.voiceCooldowns.get('quad_stalk') ?? -999;
+    if (now - last < 3.5) return;
+    this.voiceCooldowns.set('quad_stalk', now);
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'quad_stalk', pos: worldPos });
+    }
     if (worldPos && this.playSpatialUrl(SFX_CLIPS.demon_growl_2, worldPos, {
       volume: 0.42,
       refDistance: 4,
@@ -851,11 +938,15 @@ class SoundSystem {
     });
   }
 
-  playQuadrupedScreech(worldPos = null) {
+  playQuadrupedScreech(worldPos = null, forcedClipIndex = null) {
     if (this.muted) return;
     // Sin pitidos de oscilador: usar rugido visceral real + respiración cavernosa
     const clips = [SFX_CLIPS.demon_giant_roar, SFX_CLIPS.demon_roar_2, SFX_CLIPS.demon_pain];
-    const clip = clips[Math.floor(Math.random() * clips.length)];
+    const clipIndex = Number.isInteger(forcedClipIndex) ? (forcedClipIndex % clips.length) : Math.floor(Math.random() * clips.length);
+    const clip = clips[clipIndex];
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'quad_screech', clipIndex, pos: worldPos });
+    }
     if (worldPos) {
       this.playSpatialUrl(clip, worldPos, {
         volume: 0.88,
@@ -865,7 +956,7 @@ class SoundSystem {
         channelCooldownSec: 3.5,
       });
     } else {
-      this.playSfx('demon_giant_roar', 0.85, 3.5);
+      this.playSfx('demon_giant_roar', 0.85, 3.5, null, { sync: false });
     }
     this.playFilteredNoise({
       duration: 0.55,
@@ -886,6 +977,10 @@ class SoundSystem {
     if (!ctx || this.muted) return false;
     if (!this.isChannelAvailable('horror_sting')) return false;
     this.channelCooldowns.set('horror_sting', performance.now() / 1000 + 18.0);
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'monster_sighting', pos: worldPos });
+    }
+    if (worldPos && !this.isWithinListenerRange(worldPos, 54)) return false;
 
     const now = ctx.currentTime;
     const out = this.getOutputNode();
@@ -935,58 +1030,67 @@ class SoundSystem {
   /**
    * Sonidos ambientales aleatorios de terror en 3D (crujidos, gritos lejanos, ramas, susurros).
    */
-  playRandomHorrorAmbience(playerPos, playerYaw = 0) {
-    if (this.muted || !playerPos) return false;
-    if (!this.isChannelAvailable('ambient_scare')) return false;
+  playRandomHorrorAmbience(playerPos, playerYaw = 0, forced = null) {
+    if (this.muted || (!playerPos && !forced?.pos)) return false;
+    if (!forced && !this.isChannelAvailable('ambient_scare')) return false;
     this.channelCooldowns.set('ambient_scare', performance.now() / 1000 + 15.0);
 
-    // Colocar el sonido mayormente atrás o a los lados en la oscuridad
-    const behindAngle = playerYaw + (Math.random() < 0.7 ? Math.PI : 0) + (Math.random() - 0.5) * 1.9;
-    const dist = 13 + Math.random() * 14;
-    const pos = {
-      x: playerPos.x - Math.sin(behindAngle) * dist,
-      y: playerPos.y ?? 0,
-      z: playerPos.z - Math.cos(behindAngle) * dist,
-    };
+    let pos = forced?.pos;
+    let farPos = forced?.farPos;
+    let kind = forced?.kind;
+    let screamClipKey = forced?.screamClipKey;
 
-    const kinds = ['creak', 'twig_snap', 'distant_scream', 'whisper'];
-    const kind = kinds[Math.floor(Math.random() * kinds.length)];
-
-    if (kind === 'creak') {
-      // Crujido lento de madera/árbol en el bosque
-      this.playFilteredNoise({ duration: 0.42, freqStart: 310, freqEnd: 165, q: 9.0, gain: 0.22, delay: 0, worldPos: pos, maxDistance: 34 });
-      this.playFilteredNoise({ duration: 0.55, freqStart: 240, freqEnd: 130, q: 10.5, gain: 0.18, delay: 0.34, worldPos: pos, maxDistance: 34 });
-      return true;
-    }
-
-    if (kind === 'twig_snap') {
-      // Chasquido seco de ramas pisadas detrás tuyo
-      this.playFilteredNoise({ duration: 0.045, freqStart: 1650, freqEnd: 620, q: 2.5, gain: 0.28, delay: 0, worldPos: pos, maxDistance: 30 });
-      this.playFilteredNoise({ duration: 0.055, freqStart: 1280, freqEnd: 480, q: 2.8, gain: 0.22, delay: 0.16, worldPos: pos, maxDistance: 30 });
-      return true;
-    }
-
-    if (kind === 'distant_scream') {
-      // Grito o lamento lejano entre los árboles
-      const farPos = {
+    if (!forced) {
+      // Colocar el sonido mayormente atrás o a los lados en la oscuridad
+      const behindAngle = playerYaw + (Math.random() < 0.7 ? Math.PI : 0) + (Math.random() - 0.5) * 1.9;
+      const dist = 13 + Math.random() * 14;
+      pos = {
+        x: playerPos.x - Math.sin(behindAngle) * dist,
+        y: playerPos.y ?? 0,
+        z: playerPos.z - Math.cos(behindAngle) * dist,
+      };
+      farPos = {
         x: playerPos.x - Math.sin(behindAngle) * (dist + 9),
         y: playerPos.y ?? 0,
         z: playerPos.z - Math.cos(behindAngle) * (dist + 9),
       };
-      const url = Math.random() < 0.55 ? SFX_CLIPS.demon_distant : SFX_CLIPS.demon_pain;
-      this.playSpatialUrl(url, farPos, {
+      const kinds = ['creak', 'twig_snap', 'distant_scream', 'whisper'];
+      kind = kinds[Math.floor(Math.random() * kinds.length)];
+      screamClipKey = Math.random() < 0.55 ? 'demon_distant' : 'demon_pain';
+    }
+
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'horror_ambience', kind, screamClipKey, pos, farPos });
+    }
+
+    if (kind === 'creak') {
+      this.playFilteredNoise({ duration: 0.42, freqStart: 310, freqEnd: 165, q: 9.0, gain: 0.22, delay: 0, worldPos: pos, maxDistance: 36 });
+      this.playFilteredNoise({ duration: 0.55, freqStart: 240, freqEnd: 130, q: 10.5, gain: 0.18, delay: 0.34, worldPos: pos, maxDistance: 36 });
+      return true;
+    }
+
+    if (kind === 'twig_snap') {
+      this.playFilteredNoise({ duration: 0.045, freqStart: 1650, freqEnd: 620, q: 2.5, gain: 0.28, delay: 0, worldPos: pos, maxDistance: 34 });
+      this.playFilteredNoise({ duration: 0.055, freqStart: 1280, freqEnd: 480, q: 2.8, gain: 0.22, delay: 0.16, worldPos: pos, maxDistance: 34 });
+      return true;
+    }
+
+    if (kind === 'distant_scream') {
+      const targetFar = farPos || pos;
+      const url = SFX_CLIPS[screamClipKey] || SFX_CLIPS.demon_distant;
+      this.playSpatialUrl(url, targetFar, {
         volume: 0.46,
         refDistance: 5,
-        maxDistance: 44,
+        maxDistance: 48,
         channel: 'monster_roar',
         channelCooldownSec: 6.0,
       });
-      this.playFilteredNoise({ duration: 1.1, freqStart: 920, freqEnd: 380, q: 5.5, gain: 0.12, delay: 0.1, worldPos: farPos, maxDistance: 44 });
+      this.playFilteredNoise({ duration: 1.1, freqStart: 920, freqEnd: 380, q: 5.5, gain: 0.12, delay: 0.1, worldPos: targetFar, maxDistance: 48 });
       return true;
     }
 
     // Susurro / jadeo largo en la oscuridad
-    this.playFilteredNoise({ duration: 1.45, freqStart: 780, freqEnd: 320, q: 4.5, gain: 0.16, delay: 0, worldPos: pos, maxDistance: 32 });
+    this.playFilteredNoise({ duration: 1.45, freqStart: 780, freqEnd: 320, q: 4.5, gain: 0.16, delay: 0, worldPos: pos, maxDistance: 36 });
     return true;
   }
 
@@ -998,9 +1102,14 @@ class SoundSystem {
     if (!ctx || this.muted) return;
     if (!this.isChannelAvailable('crucifix_repel')) return;
     this.channelCooldowns.set('crucifix_repel', performance.now() / 1000 + 2.5);
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'crucifix_repel', pos: worldPos });
+    }
+    if (worldPos && !this.isWithinListenerRange(worldPos, 42)) return;
 
     const now = ctx.currentTime;
     const out = this.getOutputNode();
+    const dest = worldPos ? this.createSpatialPanner?.(worldPos, 42) || out : out;
     [523.25, 659.25, 783.99].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -1010,7 +1119,7 @@ class SoundSystem {
       gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.04 + 0.05);
       gain.gain.exponentialRampToValueAtTime(0.0005, now + idx * 0.04 + 1.25);
       osc.connect(gain);
-      gain.connect(out);
+      gain.connect(dest);
       osc.start(now + idx * 0.04);
       osc.stop(now + idx * 0.04 + 1.3);
     });
@@ -1029,10 +1138,124 @@ class SoundSystem {
   /**
    * Sonido de combustión y crujido cuando el Crucifijo se quema al agotarse los 3 usos.
    */
-  playCrucifixBurn() {
+  playCrucifixBurn(worldPos = null) {
     if (this.muted) return;
-    this.playFilteredNoise({ duration: 0.95, freqStart: 950, freqEnd: 240, q: 1.8, gain: 0.24, delay: 0 });
-    this.playFilteredNoise({ duration: 0.55, freqStart: 1850, freqEnd: 620, q: 3.2, gain: 0.16, delay: 0.18 });
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'crucifix_burn', pos: worldPos });
+    }
+    if (worldPos && !this.isWithinListenerRange(worldPos, 28)) return;
+    this.playFilteredNoise({ duration: 0.95, freqStart: 950, freqEnd: 240, q: 1.8, gain: 0.24, delay: 0, worldPos, maxDistance: 28 });
+    this.playFilteredNoise({ duration: 0.55, freqStart: 1850, freqEnd: 620, q: 3.2, gain: 0.16, delay: 0.18, worldPos, maxDistance: 28 });
+  }
+
+  /**
+   * Reproduce un evento de audio sincronizado recibido desde otro jugador/host sin re-emitirlo.
+   */
+  playFromNetwork(ev) {
+    if (!ev || !ev.type || this.muted) return;
+    this.suppressNetBroadcast = true;
+    try {
+      switch (ev.type) {
+        case 'sfx':
+          this.playSfx(ev.key, ev.volume ?? 0.85, 0, ev.pos || null, { sync: false, maxDistance: ev.maxDistance ?? 46 });
+          break;
+        case 'voice':
+          this.playVoice(ev.key, 0, ev.volume ?? 0.95, ev.pos || null, {
+            sync: false,
+            toast: ev.toast || null,
+            maxDistance: ev.maxDistance ?? null,
+          });
+          break;
+        case 'spatial_url':
+          if (ev.url && ev.pos) {
+            this.playSpatialUrl(ev.url, ev.pos, {
+              volume: ev.volume ?? 0.95,
+              refDistance: ev.refDistance ?? 4,
+              maxDistance: ev.maxDistance ?? 26,
+              channel: ev.channel ?? null,
+              channelCooldownSec: ev.channelCooldownSec ?? 0,
+            });
+          }
+          break;
+        case 'suspicious':
+          this.playSuspicious(ev.pos || null);
+          break;
+        case 'witch_spell':
+          this.playWitchSpell(Boolean(ev.isTransform), ev.pos || null);
+          break;
+        case 'quad_stalk':
+          this.playQuadrupedStalk(ev.pos || null);
+          break;
+        case 'quad_screech':
+          this.playQuadrupedScreech(ev.pos || null, ev.clipIndex ?? 0);
+          break;
+        case 'crucifix_repel':
+          this.playCrucifixRepel(ev.pos || null);
+          break;
+        case 'crucifix_burn':
+          this.playCrucifixBurn(ev.pos || null);
+          break;
+        case 'monster_sighting':
+          this.playMonsterSighting(ev.pos || null);
+          break;
+        case 'horror_ambience':
+          this.playRandomHorrorAmbience(ev.pos || null, 0, ev);
+          break;
+        case 'vsk_reload':
+          this.playVskReload(ev.pos || null);
+          break;
+        case 'victory':
+          this.playVictory();
+          break;
+        default:
+          break;
+      }
+    } finally {
+      this.suppressNetBroadcast = false;
+    }
+  }
+
+  /**
+   * Reproduce un fragmento de chat de voz recibido por red de forma continua y espacializada en 3D.
+   */
+  playRemoteVoiceAudio(peerId, dataUrl, worldPos = null) {
+    if (!dataUrl || this.muted) return;
+    if (worldPos && !this.isWithinListenerRange(worldPos, 30)) return;
+    const ctx = this.ensureContext();
+    const vol = Math.max(0, Math.min(1.2, 0.9 * this.voiceVolume * this.masterVolume));
+    if (!ctx) {
+      const audio = new Audio(dataUrl);
+      audio.volume = Math.min(1, vol);
+      audio.play().catch(() => {});
+      return;
+    }
+
+    fetch(dataUrl)
+      .then((r) => r.arrayBuffer())
+      .then((arr) => ctx.decodeAudioData(arr))
+      .then((buf) => {
+        if (this.muted) return;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+
+        const gain = ctx.createGain();
+        gain.gain.value = Math.max(0.05, Math.min(1.4, 0.92 * this.voiceVolume));
+        const dest = worldPos ? this.createSpatialPanner(worldPos, 30) : this.getOutputNode();
+        if (!dest) return;
+
+        src.connect(gain);
+        gain.connect(dest);
+
+        const prevEnd = this.peerVoiceState.get(peerId) || 0;
+        const startAt = Math.max(ctx.currentTime + 0.015, prevEnd);
+        this.peerVoiceState.set(peerId, startAt + Math.max(0.05, buf.duration - 0.01));
+        src.start(startAt);
+      })
+      .catch(() => {
+        const audio = new Audio(dataUrl);
+        audio.volume = Math.min(1, vol);
+        audio.play().catch(() => {});
+      });
   }
 }
 
