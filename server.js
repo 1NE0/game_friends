@@ -238,16 +238,45 @@ const server = http.createServer((req, res) => {
     const ext = path.extname(normalized).toLowerCase();
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
     const isCode = ext === '.html' || ext === '.js' || ext === '.css';
+    const isSw = urlPath === '/sw.js';
+    const isHeavyAsset =
+      urlPath.startsWith('/models/') ||
+      urlPath.startsWith('/audio/') ||
+      urlPath.startsWith('/img/') ||
+      urlPath.startsWith('/skybox/');
     const compressible =
       isCode || ext === '.json' || ext === '.svg' || ext === '.fbx' || ext === '.glb' || ext === '.gltf' || ext === '.wav';
     const acceptEnc = String(req.headers['accept-encoding'] || '');
     const useGzip = compressible && stat.size > 1024 && /\bgzip\b/i.test(acceptEnc);
 
+    const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+    const lastModified = stat.mtime.toUTCString();
+    const cacheControl =
+      isSw || isCode
+        ? 'no-cache, must-revalidate'
+        : isHeavyAsset
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=604800';
+
     const headers = {
       'Content-Type': mime,
       'Vary': 'Accept-Encoding',
-      'Cache-Control': isCode ? 'no-cache, must-revalidate' : 'public, max-age=604800',
+      'ETag': etag,
+      'Last-Modified': lastModified,
+      'Cache-Control': cacheControl,
     };
+    if (isSw) {
+      headers['Service-Worker-Allowed'] = '/';
+    }
+
+    const ifNoneMatch = req.headers['if-none-match'];
+    const ifModSince = req.headers['if-modified-since'];
+    if (ifNoneMatch === etag || (!ifNoneMatch && ifModSince && new Date(ifModSince).getTime() >= Math.floor(stat.mtimeMs / 1000) * 1000)) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+
     if (useGzip) {
       headers['Content-Encoding'] = 'gzip';
     } else {
@@ -263,7 +292,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, headers);
     const stream = fs.createReadStream(normalized);
     if (useGzip) {
-      stream.pipe(zlib.createGzip({ level: 6 })).pipe(res);
+      stream.pipe(zlib.createGzip({ level: 1 })).pipe(res);
     } else {
       stream.pipe(res);
     }

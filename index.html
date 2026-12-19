@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>5HUNTER — Cazadores de Monstruos 3D</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0e16'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='16' font-weight='bold' fill='%23f472b6'%3E5H%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/src/style.css?v=20261215r" />
+  <link rel="stylesheet" href="/src/style.css?v=20261215u" />
   <script type="importmap">
     {
       "imports": {
@@ -175,7 +175,7 @@
         <span><b>T</b> Hablar / Ladrar</span>
         <span><b>V</b> Cámara</span>
         <span><b>Clic Der.</b> Celular GPS</span>
-        <span><b>P / Esc</b> Pausa</span>
+        <span><b>P / Esc</b> Pausa y Config</span>
       </div>
     </div>
   </div>
@@ -391,61 +391,6 @@
       </div>
     </div>
 
-    <!-- VISTA 3: Opciones -->
-    <div id="menu-options-view" class="vhs-subscreen hidden">
-      <div class="vhs-panel-shell options-shell">
-        <div class="vhs-panel-head">
-          <div>
-            <div class="vhs-kicker">CONFIGURACIÓN DE AUDIO, CÁMARA Y RENDIMIENTO</div>
-            <h2 class="vhs-panel-title">OPCIONES</h2>
-          </div>
-          <button id="btn-options-back" class="vhs-back-btn">← VOLVER AL MENÚ</button>
-        </div>
-
-        <div class="options-grid">
-          <div class="opt-row-card">
-            <div class="opt-row-head">
-              <span>🔊 Volumen General</span>
-              <b id="opt-master-val">85%</b>
-            </div>
-            <input id="opt-master-vol" class="vhs-slider" type="range" min="0" max="100" value="85" />
-          </div>
-
-          <div class="opt-row-card">
-            <div class="opt-row-head">
-              <span>🗣️ Volumen de Voces y Chat</span>
-              <b id="opt-voice-val">90%</b>
-            </div>
-            <input id="opt-voice-vol" class="vhs-slider" type="range" min="0" max="100" value="90" />
-          </div>
-
-          <div class="opt-row-card">
-            <div class="opt-row-head">
-              <span>🖱️ Sensibilidad de Cámara</span>
-              <b id="opt-sens-val">1.0x</b>
-            </div>
-            <input id="opt-sensitivity" class="vhs-slider" type="range" min="40" max="250" value="100" />
-          </div>
-
-          <div class="opt-row-card">
-            <div class="opt-row-head">
-              <span>⚡ Calidad Gráfica</span>
-              <span class="opt-sub">Ajusta sombras y resolución 3D</span>
-            </div>
-            <button id="btn-quality-menu" class="chip-btn opt-quality-btn">GRÁFICOS: AUTO</button>
-          </div>
-
-          <div class="opt-row-card opt-mic-card">
-            <div class="opt-row-head">
-              <span>🎙️ Prueba de Micrófono (Vúmetro)</span>
-              <button id="btn-opt-mic-test" class="chip-btn mic-toggle-btn">PROBAR MICRÓFONO</button>
-            </div>
-            <div id="opt-mic-vu" class="voice-vu-meter large"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <!-- VISTA 4: Guía de Caza -->
     <div id="menu-guide-view" class="vhs-subscreen hidden">
       <div class="vhs-panel-shell guide-shell">
@@ -484,8 +429,83 @@
       <h2>PAUSA</h2>
       <p>Recuerda moverte agachado (<b>C</b>) entre arbustos cuando patrullen cerca.</p>
       <button id="btn-resume" class="primary-btn">CONTINUAR</button>
+      <button id="btn-pause-options" class="secondary-btn">⚙️ CONFIGURACIÓN (MIC / SONIDO)</button>
       <button id="btn-quality-pause" class="secondary-btn">GRÁFICOS: AUTO</button>
       <button id="btn-restart-pause" class="secondary-btn">REINICIAR MISIÓN</button>
+    </div>
+  </div>
+
+  <!-- Configuración / Opciones (disponible desde el Menú y dentro de la partida) -->
+  <div id="menu-options-view" class="vhs-subscreen options-overlay hidden">
+    <div class="vhs-panel-shell options-shell">
+      <div class="vhs-panel-head">
+        <div>
+          <div class="vhs-kicker">CONFIGURACIÓN DE AUDIO, MICRÓFONO Y CÁMARA</div>
+          <h2 class="vhs-panel-title">CONFIGURACIÓN</h2>
+        </div>
+        <div class="vhs-head-actions">
+          <button id="btn-options-resume" class="chip-btn opt-resume-btn hidden">▶ REANUDAR PARTIDA</button>
+          <button id="btn-options-back" class="vhs-back-btn">← VOLVER AL MENÚ</button>
+        </div>
+      </div>
+
+      <div class="options-grid">
+        <div class="opt-row-card">
+          <div class="opt-row-head">
+            <span>🔊 Volumen General</span>
+            <div class="opt-inline-actions">
+              <button id="btn-opt-mute" type="button" class="chip-btn opt-mute-btn">🔊 ACTIVO</button>
+              <b id="opt-master-val">85%</b>
+            </div>
+          </div>
+          <input id="opt-master-vol" class="vhs-slider" type="range" min="0" max="100" value="85" />
+        </div>
+
+        <div class="opt-row-card">
+          <div class="opt-row-head">
+            <span>🗣️ Volumen de Voces y Chat</span>
+            <b id="opt-voice-val">90%</b>
+          </div>
+          <input id="opt-voice-vol" class="vhs-slider" type="range" min="0" max="100" value="90" />
+        </div>
+
+        <div class="opt-row-card">
+          <div class="opt-row-head">
+            <span>🖱️ Sensibilidad de Cámara</span>
+            <b id="opt-sens-val">1.0x</b>
+          </div>
+          <input id="opt-sensitivity" class="vhs-slider" type="range" min="40" max="250" value="100" />
+        </div>
+
+        <div class="opt-row-card">
+          <div class="opt-row-head">
+            <span>⚡ Calidad Gráfica</span>
+            <span class="opt-sub">Ajusta sombras y resolución 3D</span>
+          </div>
+          <button id="btn-quality-menu" class="chip-btn opt-quality-btn">GRÁFICOS: AUTO</button>
+        </div>
+
+        <div class="opt-row-card opt-output-card">
+          <div class="opt-row-head">
+            <span>🎧 Salida de Audio (Parlantes / Audífonos)</span>
+            <button id="btn-opt-refresh-audio" type="button" class="chip-btn opt-refresh-btn" title="Actualizar dispositivos">🔄</button>
+          </div>
+          <select id="opt-audio-output" class="opt-select"></select>
+          <div id="opt-output-status" class="opt-sub" style="margin-top:6px;">Predeterminado del sistema</div>
+        </div>
+
+        <div class="opt-row-card opt-mic-card">
+          <div class="opt-row-head">
+            <span>🎙️ Micrófono y Chat de Voz</span>
+            <div class="opt-inline-actions">
+              <button id="btn-opt-refresh-mic" type="button" class="chip-btn opt-refresh-btn" title="Detectar micrófonos">🔄 Detectar</button>
+              <button id="btn-opt-mic-test" type="button" class="chip-btn mic-toggle-btn">PROBAR MICRÓFONO</button>
+            </div>
+          </div>
+          <select id="opt-mic-device" class="opt-select"></select>
+          <div id="opt-mic-vu" class="voice-vu-meter large"></div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -606,6 +626,6 @@
   </div>
 
   <div id="fade-curtain"></div>
-  <script type="module" src="/src/main.js?v=20261215r"></script>
+  <script type="module" src="/src/main.js?v=20261215u"></script>
 </body>
 </html>

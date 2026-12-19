@@ -138,6 +138,10 @@ class VillagorgonaGame {
     this.loadedMapId = 'rescue';
     this.loadedSeed = null;
     this.hasPlayedSolo = false;
+    this.optionsOpen = false;
+    this.optionsReturnTarget = 'menu';
+    this.selectedMicId = '';
+    this.selectedOutputId = '';
     this.micActive = false;
     this.micRecorder = null;
     this.micSliceTimer = null;
@@ -173,7 +177,7 @@ class VillagorgonaGame {
       }
     });
     window.addEventListener('mousedown', (e) => {
-      if (e.target?.closest?.('button, input, select, label, a, .modal-card, #start-screen')) return;
+      if (e.target?.closest?.('button, input, select, label, a, .modal-card, #start-screen, #menu-options-view, #pause-screen')) return;
       if (e.button === 2 && this.state === 'PLAYING' && !this.inventoryOpen) {
         this.hud.setPhoneOpen(true);
         return;
@@ -202,7 +206,7 @@ class VillagorgonaGame {
     });
     window.addEventListener('click', (e) => {
       if (e.button !== 0) return;
-      if (e.target?.closest?.('button, input, select, label, a, .modal-card, #start-screen')) return;
+      if (e.target?.closest?.('button, input, select, label, a, .modal-card, #start-screen, #menu-options-view, #pause-screen')) return;
       if ((this.state === 'PLAYING' || this.state === 'INTRO') && !this.inventoryOpen) {
         if (document.pointerLockElement !== document.body) {
           this.requestLock();
@@ -232,6 +236,10 @@ class VillagorgonaGame {
     btnContinueIntro?.addEventListener('click', () => this.finishIntro());
     document.getElementById('btn-quality-menu')?.addEventListener('click', () => this.cycleQualitySetting());
     document.getElementById('btn-quality-pause')?.addEventListener('click', () => this.cycleQualitySetting());
+    document.getElementById('btn-pause-options')?.addEventListener('click', () => {
+      soundSystem.ensureContext();
+      this.openOptions('pause');
+    });
     this.applyQualityMode('balanced');
     let lastIntroX = null;
     let lastIntroY = null;
@@ -266,16 +274,46 @@ class VillagorgonaGame {
     });
   }
 
+  async registerAssetCacheWorker() {
+    if (!('serviceWorker' in navigator)) return false;
+    try {
+      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      if (navigator.serviceWorker.controller) return true;
+      await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]);
+      return Boolean(reg);
+    } catch {
+      return false;
+    }
+  }
+
+  getCachedPortraits() {
+    try {
+      const raw = localStorage.getItem('5hunter_portraits_v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (PLAYABLE_CHARACTERS.every((c) => typeof parsed?.[c.id] === 'string' && parsed[c.id].startsWith('data:image/'))) {
+        return parsed;
+      }
+    } catch {}
+    return null;
+  }
+
   async init() {
     btnStart.disabled = true;
     btnStart.textContent = 'CARGANDO...';
     const loadingBarFill = document.getElementById('loading-bar-fill');
 
+    await this.registerAssetCacheWorker();
+
     await modelRegistry.preloadAll((done, total, label) => {
-      // Reservar 90% para descarga de modelos/animaciones y 10% para construir mapa y shaders
+      // Reservar 90% para descarga/caché de modelos y 10% para construir mapa y shaders
       const pct = Math.min(90, Math.round((done / total) * 90));
       if (loadingBarFill) loadingBarFill.style.width = `${pct}%`;
-      loadingStatus.textContent = `${label} (${pct}%)`;
+      const cacheTag = modelRegistry.cacheHits > modelRegistry.networkLoads ? ' ⚡ Caché local' : '';
+      loadingStatus.textContent = `${label}${cacheTag} (${pct}%)`;
     });
 
     if (loadingBarFill) loadingBarFill.style.width = '94%';
@@ -336,7 +374,10 @@ class VillagorgonaGame {
 
     if (loadingBarFill) loadingBarFill.style.width = '98%';
     loadingStatus.textContent = 'Precalentando texturas, shaders y modelos... (98%)';
-    this.characterPortraits = captureCharacterPortraits(this.renderer, modelRegistry, PLAYABLE_CHARACTERS);
+    this.characterPortraits = this.getCachedPortraits() || captureCharacterPortraits(this.renderer, modelRegistry, PLAYABLE_CHARACTERS);
+    try {
+      localStorage.setItem('5hunter_portraits_v1', JSON.stringify(this.characterPortraits));
+    } catch {}
     this.warmUpSceneGpu();
     this.renderer.compile(this.menuScene.scene, this.menuScene.camera);
 
@@ -346,7 +387,15 @@ class VillagorgonaGame {
     btnStart.textContent = 'INICIAR CAZA (SOLO)';
     document.getElementById('btn-menu-solo')?.removeAttribute('disabled');
     document.getElementById('btn-menu-group')?.removeAttribute('disabled');
-    loadingStatus.textContent = '¡Equipo listo para desplegar! (100%)';
+    loadingStatus.textContent =
+      modelRegistry.cacheHits >= 10
+        ? '¡Equipo listo (Caché del navegador activa)! (100%)'
+        : '¡Equipo listo para desplegar! (100%)';
+
+    setTimeout(() => {
+      modelRegistry.ensureModel('slumVillage');
+      soundSystem.preloadInBackground();
+    }, 500);
 
     this.animate();
   }
@@ -514,6 +563,10 @@ class VillagorgonaGame {
     }
 
     if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (this.optionsOpen) {
+        this.closeOptions(false);
+        return;
+      }
       if (this.inventoryOpen) {
         this.toggleInventory(false);
         return;
@@ -1059,13 +1112,16 @@ class VillagorgonaGame {
     }, durationMs);
   }
 
-  startGame() {
+  async startGame() {
     soundSystem.ensureContext();
     soundSystem.ensureShotgunBuffer();
     this.requestLock();
     if (this.selectedMap === 'maze' || this.selectedMap === 'slum') {
       const targetMap = this.selectedMap;
+      if (targetMap === 'slum') await modelRegistry.ensureModel('slumVillage');
       this.fadeTransition(() => {
+        this.optionsOpen = false;
+        document.getElementById('menu-options-view')?.classList.add('hidden');
         startScreen.classList.add('hidden');
         introOverlay?.classList.add('hidden');
         soundSystem.startAmbience();
@@ -1084,6 +1140,8 @@ class VillagorgonaGame {
       return;
     }
     this.fadeTransition(() => {
+      this.optionsOpen = false;
+      document.getElementById('menu-options-view')?.classList.add('hidden');
       startScreen.classList.add('hidden');
       if (this.hasPlayedSolo || this.loadedMapId !== 'rescue') {
         const freshSeed = Math.floor(Math.random() * 999999) + 1;
@@ -1151,6 +1209,8 @@ class VillagorgonaGame {
   pauseGame() {
     if (this.state !== 'PLAYING') return;
     this.state = 'PAUSED';
+    this.optionsOpen = false;
+    document.getElementById('menu-options-view')?.classList.add('hidden');
     this.hud.setPhoneOpen(false);
     pauseScreen.classList.remove('hidden');
     this.updatePointerHint();
@@ -1159,6 +1219,8 @@ class VillagorgonaGame {
 
   resumeGame() {
     if (this.state !== 'PAUSED') return;
+    this.optionsOpen = false;
+    document.getElementById('menu-options-view')?.classList.add('hidden');
     pauseScreen.classList.add('hidden');
     this.state = 'PLAYING';
     this.requestLock();
@@ -1174,6 +1236,8 @@ class VillagorgonaGame {
     if (multiplayer.isActive && multiplayer.isHost && !fromNet) {
       multiplayer.sendRelay('game_restart', { seed: freshSeed });
     }
+    this.optionsOpen = false;
+    document.getElementById('menu-options-view')?.classList.add('hidden');
     pauseScreen.classList.add('hidden');
     gameoverScreen.classList.add('hidden');
     victoryScreen.classList.add('hidden');
@@ -1200,6 +1264,12 @@ class VillagorgonaGame {
       if (Number.isFinite(opts.masterVol)) soundSystem.setMasterVolume(opts.masterVol);
       if (Number.isFinite(opts.voiceVol)) soundSystem.setVoiceVolume(opts.voiceVol);
       if (Number.isFinite(opts.sensitivity)) this.mouseSensitivity = opts.sensitivity;
+      if (typeof opts.muted === 'boolean') soundSystem.setMuted(opts.muted);
+      if (typeof opts.micDeviceId === 'string') this.selectedMicId = opts.micDeviceId;
+      if (typeof opts.audioOutputId === 'string') {
+        this.selectedOutputId = opts.audioOutputId;
+        soundSystem.setAudioOutputDevice(this.selectedOutputId);
+      }
     } catch {}
   }
 
@@ -1209,19 +1279,160 @@ class VillagorgonaGame {
         masterVol: soundSystem.masterVolume,
         voiceVol: soundSystem.voiceVolume,
         sensitivity: this.mouseSensitivity,
+        muted: soundSystem.muted,
+        micDeviceId: this.selectedMicId || '',
+        audioOutputId: this.selectedOutputId || '',
       }));
     } catch {}
   }
 
   showMenuSubscreen(view) {
     this.activeMenuScreen = view;
+    if (view !== 'options') {
+      this.optionsOpen = false;
+      document.getElementById('menu-options-view')?.classList.add('hidden');
+    }
     document.getElementById('menu-home-view')?.classList.toggle('hidden', view !== 'home');
     document.getElementById('menu-solo-view')?.classList.toggle('hidden', view !== 'solo');
     document.getElementById('menu-mp-view')?.classList.toggle('hidden', view !== 'group');
-    document.getElementById('menu-options-view')?.classList.toggle('hidden', view !== 'options');
     document.getElementById('menu-guide-view')?.classList.toggle('hidden', view !== 'guide');
     if (view === 'group' && !multiplayer.isActive) {
       multiplayer.listRooms();
+    }
+  }
+
+  syncOptionsUi() {
+    const masterSlider = document.getElementById('opt-master-vol');
+    const masterVal = document.getElementById('opt-master-val');
+    const voiceSlider = document.getElementById('opt-voice-vol');
+    const voiceVal = document.getElementById('opt-voice-val');
+    const sensSlider = document.getElementById('opt-sensitivity');
+    const sensVal = document.getElementById('opt-sens-val');
+    if (masterSlider && masterVal) {
+      const pct = Math.round(soundSystem.masterVolume * 100);
+      masterSlider.value = String(pct);
+      masterVal.textContent = `${pct}%`;
+    }
+    if (voiceSlider && voiceVal) {
+      const pct = Math.round(soundSystem.voiceVolume * 100);
+      voiceSlider.value = String(pct);
+      voiceVal.textContent = `${pct}%`;
+    }
+    if (sensSlider && sensVal) {
+      sensSlider.value = String(Math.round(this.mouseSensitivity * 100));
+      sensVal.textContent = `${this.mouseSensitivity.toFixed(1)}x`;
+    }
+    const muteBtn = document.getElementById('btn-opt-mute');
+    if (muteBtn) {
+      muteBtn.classList.toggle('muted', soundSystem.muted);
+      muteBtn.textContent = soundSystem.muted ? '🔇 SILENCIADO' : '🔊 ACTIVO';
+    }
+    this.updateMicButtonsUi();
+  }
+
+  openOptions(returnTarget = 'menu') {
+    this.optionsReturnTarget = returnTarget;
+    this.optionsOpen = true;
+    const modal = document.getElementById('menu-options-view');
+    const backBtn = document.getElementById('btn-options-back');
+    const resumeBtn = document.getElementById('btn-options-resume');
+    if (returnTarget === 'pause') {
+      pauseScreen.classList.add('hidden');
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      if (backBtn) backBtn.textContent = '← VOLVER A PAUSA';
+      resumeBtn?.classList.remove('hidden');
+    } else {
+      this.activeMenuScreen = 'options';
+      if (backBtn) backBtn.textContent = '← VOLVER AL MENÚ';
+      resumeBtn?.classList.add('hidden');
+    }
+    modal?.classList.remove('hidden');
+    this.syncOptionsUi();
+    this.refreshAudioDevices();
+  }
+
+  closeOptions(resumeGameplay = false) {
+    this.optionsOpen = false;
+    document.getElementById('menu-options-view')?.classList.add('hidden');
+    if (this.optionsReturnTarget === 'pause' && this.state === 'PAUSED') {
+      if (resumeGameplay) {
+        this.resumeGame();
+      } else {
+        pauseScreen.classList.remove('hidden');
+      }
+      return;
+    }
+    if (this.state === 'MENU') {
+      this.showMenuSubscreen('home');
+    }
+  }
+
+  async refreshAudioDevices() {
+    const micSelect = document.getElementById('opt-mic-device');
+    const outSelect = document.getElementById('opt-audio-output');
+    const outStatus = document.getElementById('opt-output-status');
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      if (micSelect) micSelect.innerHTML = '<option value="">Micrófono predeterminado (no listado)</option>';
+      if (outSelect) outSelect.innerHTML = '<option value="">Salida predeterminada del sistema</option>';
+      return;
+    }
+    let devices = [];
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+    } catch {
+      devices = [];
+    }
+
+    if (micSelect) {
+      const inputs = devices.filter((d) => d.kind === 'audioinput');
+      micSelect.innerHTML = '';
+      const defOpt = document.createElement('option');
+      defOpt.value = '';
+      defOpt.textContent = '🎙️ Predeterminado del sistema';
+      micSelect.appendChild(defOpt);
+      let hasSelected = !this.selectedMicId;
+      inputs.forEach((dev, idx) => {
+        const opt = document.createElement('option');
+        opt.value = dev.deviceId;
+        opt.textContent = dev.label || `Micrófono ${idx + 1} (pulsa Probar para ver nombre)`;
+        if (dev.deviceId && dev.deviceId === this.selectedMicId) hasSelected = true;
+        micSelect.appendChild(opt);
+      });
+      if (!hasSelected) {
+        this.selectedMicId = '';
+        this.saveOptions();
+      }
+      micSelect.value = this.selectedMicId || '';
+    }
+
+    const sinkSupported =
+      typeof HTMLMediaElement !== 'undefined' && typeof HTMLMediaElement.prototype.setSinkId === 'function';
+    if (outSelect) {
+      const outputs = devices.filter((d) => d.kind === 'audiooutput');
+      outSelect.innerHTML = '';
+      const defOut = document.createElement('option');
+      defOut.value = '';
+      defOut.textContent = '🎧 Predeterminado del sistema';
+      outSelect.appendChild(defOut);
+      let hasOut = !this.selectedOutputId;
+      outputs.forEach((dev, idx) => {
+        const opt = document.createElement('option');
+        opt.value = dev.deviceId;
+        opt.textContent = dev.label || `Salida de audio ${idx + 1}`;
+        if (dev.deviceId && dev.deviceId === this.selectedOutputId) hasOut = true;
+        outSelect.appendChild(opt);
+      });
+      if (!hasOut) {
+        this.selectedOutputId = '';
+        this.saveOptions();
+      }
+      outSelect.value = this.selectedOutputId || '';
+      outSelect.disabled = !sinkSupported && outputs.length <= 1;
+    }
+    if (outStatus) {
+      outStatus.textContent = sinkSupported
+        ? 'Cambia entre audífonos y parlantes al instante'
+        : 'Este navegador usa la salida de audio predeterminada del sistema';
     }
   }
 
@@ -1236,7 +1447,7 @@ class VillagorgonaGame {
     });
     document.getElementById('btn-menu-options')?.addEventListener('click', () => {
       soundSystem.ensureContext();
-      this.showMenuSubscreen('options');
+      this.openOptions('menu');
     });
     document.getElementById('btn-menu-guide')?.addEventListener('click', () => {
       soundSystem.ensureContext();
@@ -1244,7 +1455,8 @@ class VillagorgonaGame {
     });
 
     document.getElementById('btn-solo-back')?.addEventListener('click', () => this.showMenuSubscreen('home'));
-    document.getElementById('btn-options-back')?.addEventListener('click', () => this.showMenuSubscreen('home'));
+    document.getElementById('btn-options-back')?.addEventListener('click', () => this.closeOptions(false));
+    document.getElementById('btn-options-resume')?.addEventListener('click', () => this.closeOptions(true));
     document.getElementById('btn-guide-back')?.addEventListener('click', () => this.showMenuSubscreen('home'));
 
     const masterSlider = document.getElementById('opt-master-vol');
@@ -1253,6 +1465,14 @@ class VillagorgonaGame {
     const voiceVal = document.getElementById('opt-voice-val');
     const sensSlider = document.getElementById('opt-sensitivity');
     const sensVal = document.getElementById('opt-sens-val');
+    const muteBtn = document.getElementById('btn-opt-mute');
+
+    muteBtn?.addEventListener('click', () => {
+      soundSystem.setMuted(!soundSystem.muted);
+      if (!soundSystem.muted) soundSystem.ensureContext();
+      this.syncOptionsUi();
+      this.saveOptions();
+    });
 
     if (masterSlider && masterVal) {
       const pct = Math.round(soundSystem.masterVolume * 100);
@@ -1260,8 +1480,12 @@ class VillagorgonaGame {
       masterVal.textContent = `${pct}%`;
       masterSlider.addEventListener('input', () => {
         const v = Number(masterSlider.value) / 100;
+        if (soundSystem.muted && v > 0) {
+          soundSystem.setMuted(false);
+        }
         soundSystem.setMasterVolume(v);
         masterVal.textContent = `${masterSlider.value}%`;
+        this.syncOptionsUi();
         this.saveOptions();
       });
     }
@@ -1290,9 +1514,40 @@ class VillagorgonaGame {
       });
     }
 
+    const micSelect = document.getElementById('opt-mic-device');
+    micSelect?.addEventListener('change', async () => {
+      this.selectedMicId = micSelect.value || '';
+      this.saveOptions();
+      if (this.micActive) {
+        await this.toggleVoiceChat(true);
+        await this.toggleVoiceChat(false);
+      } else {
+        this.setMicFeedback('🎙️ Micrófono seleccionado. Pulsa "Probar micrófono" o [T] para activarlo.');
+      }
+    });
+
+    const outSelect = document.getElementById('opt-audio-output');
+    outSelect?.addEventListener('change', async () => {
+      this.selectedOutputId = outSelect.value || '';
+      this.saveOptions();
+      const ok = await soundSystem.setAudioOutputDevice(this.selectedOutputId);
+      const outStatus = document.getElementById('opt-output-status');
+      if (outStatus) {
+        outStatus.textContent = ok
+          ? '✅ Salida de audio actualizada'
+          : '⚠️ Tu navegador mantiene la salida predeterminada del sistema';
+      }
+    });
+
+    document.getElementById('btn-opt-refresh-mic')?.addEventListener('click', () => this.refreshAudioDevices());
+    document.getElementById('btn-opt-refresh-audio')?.addEventListener('click', () => this.refreshAudioDevices());
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => this.refreshAudioDevices());
+
     const optMicVu = document.getElementById('opt-mic-vu');
     if (optMicVu) optMicVu.innerHTML = this.createVuBarsHtml(16);
     document.getElementById('btn-opt-mic-test')?.addEventListener('click', () => this.toggleVoiceChat(false));
+    this.syncOptionsUi();
+    this.refreshAudioDevices();
   }
 
   escapeHtml(str) {
@@ -1723,9 +1978,25 @@ class VillagorgonaGame {
 
     try {
       this.setMicFeedback('');
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream;
+      if (this.selectedMicId) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: this.selectedMicId } } });
+        } catch (devErr) {
+          if (devErr?.name === 'OverconstrainedError' || devErr?.name === 'NotFoundError') {
+            this.selectedMicId = '';
+            this.saveOptions();
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } else {
+            throw devErr;
+          }
+        }
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       this.micStream = stream;
       this.micActive = true;
+      this.refreshAudioDevices();
 
       // Analizador en tiempo real para las barras de voz (VU meter) en sala y opciones
       try {
@@ -2196,10 +2467,14 @@ class VillagorgonaGame {
     }
   }
 
-  startMultiplayerGame() {
+  async startMultiplayerGame() {
     soundSystem.ensureContext();
     soundSystem.ensureShotgunBuffer();
+    const mpMapId = multiplayer.room?.mapId || 'rescue';
+    if (mpMapId === 'slum') await modelRegistry.ensureModel('slumVillage');
     this.fadeTransition(() => {
+      this.optionsOpen = false;
+      document.getElementById('menu-options-view')?.classList.add('hidden');
       startScreen.classList.add('hidden');
       const mapId = multiplayer.room?.mapId || 'rescue';
       const seed = multiplayer.room?.mazeSeed || 12345;
@@ -4169,6 +4444,8 @@ class VillagorgonaGame {
       this.updateLobbyVoiceMeter();
       this.renderer.render(this.menuScene.scene, this.menuScene.camera);
       return;
+    } else if (this.state === 'PAUSED' || this.optionsOpen) {
+      this.updateLobbyVoiceMeter();
     }
 
     const skybox = this.world?.getSkybox?.();

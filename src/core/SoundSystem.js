@@ -71,15 +71,16 @@ class SoundSystem {
     this.preloadedVoices = new Map();
     for (const [k, url] of Object.entries(VOICE_CLIPS)) {
       const a = new Audio(url);
-      a.preload = 'auto';
+      a.preload = 'none';
       this.preloadedVoices.set(k, a);
     }
     this.preloadedSfx = new Map();
     for (const [k, url] of Object.entries(SFX_CLIPS)) {
       const a = new Audio(url);
-      a.preload = 'auto';
+      a.preload = 'none';
       this.preloadedSfx.set(k, a);
     }
+    this._bgPreloaded = false;
     this.ambienceAudio = null;
     this.shotgunBuffer = null;
     this.audioBuffers = new Map();
@@ -91,6 +92,7 @@ class SoundSystem {
     this.lastDemonClipKey = null;
     this.masterVolume = 0.85;
     this.voiceVolume = 0.9;
+    this.outputDeviceId = '';
     this.masterGain = null;
     this.netBroadcast = null;
     this.suppressNetBroadcast = false;
@@ -140,6 +142,66 @@ class SoundSystem {
 
   setVoiceVolume(vol) {
     this.voiceVolume = Math.max(0, Math.min(1, Number(vol) || 0));
+  }
+
+  applySinkId(target, sinkId = this.outputDeviceId) {
+    if (!target || typeof target.setSinkId !== 'function') return false;
+    try {
+      const res = target.setSinkId(sinkId || '');
+      if (res && typeof res.catch === 'function') res.catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async setAudioOutputDevice(deviceId = '') {
+    this.outputDeviceId = deviceId || '';
+    let applied = false;
+    if (this.ctx && typeof this.ctx.setSinkId === 'function') {
+      try {
+        await this.ctx.setSinkId(this.outputDeviceId);
+        applied = true;
+      } catch {}
+    }
+    const elements = [
+      this.ambienceAudio,
+      this.dramaAudio,
+      this.introMysteryAudio,
+      this.introEngineAudio,
+      this.currentVoice,
+      this.introAudio,
+      ...this.preloadedVoices.values(),
+      ...this.preloadedSfx.values(),
+    ];
+    for (const el of elements) {
+      if (this.applySinkId(el, this.outputDeviceId)) applied = true;
+    }
+    return applied;
+  }
+
+  setMuted(muted) {
+    this.muted = Boolean(muted);
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, this.ctx.currentTime, 0.02);
+    }
+    const loops = [this.ambienceAudio, this.dramaAudio, this.introMysteryAudio, this.introEngineAudio];
+    if (this.muted) {
+      for (const a of loops) {
+        try { a?.pause?.(); } catch {}
+      }
+      try { this.currentVoice?.pause?.(); } catch {}
+      this.activeSpeaker = null;
+    } else {
+      if (this.ambienceAudio) {
+        this.ambienceAudio.volume = 0.24 * this.masterVolume;
+        this.ambienceAudio.play().catch(() => {});
+      }
+      if (this.dramaAudio) {
+        this.dramaAudio.volume = 0.22 * this.masterVolume;
+        this.dramaAudio.play().catch(() => {});
+      }
+    }
   }
 
   getOutputNode() {
@@ -345,6 +407,7 @@ class SoundSystem {
     }
 
     const inst = base.cloneNode();
+    this.applySinkId(inst);
     inst.volume = Math.max(0, Math.min(1, volume * this.masterVolume));
     inst.play().catch(() => {});
     return true;
@@ -358,6 +421,7 @@ class SoundSystem {
         this.ambienceAudio = base.cloneNode();
         this.ambienceAudio.loop = true;
       }
+      this.applySinkId(this.ambienceAudio);
       this.ambienceAudio.volume = 0.24 * this.masterVolume;
       this.ambienceAudio.play().catch(() => {});
     }
@@ -367,6 +431,7 @@ class SoundSystem {
         this.dramaAudio = dramaBase.cloneNode();
         this.dramaAudio.loop = true;
       }
+      this.applySinkId(this.dramaAudio);
       this.dramaAudio.volume = 0.22 * this.masterVolume;
       this.dramaAudio.play().catch(() => {});
     }
@@ -425,6 +490,7 @@ class SoundSystem {
         this.currentVoice.currentTime = 0;
       } catch {}
     }
+    this.applySinkId(audio);
     audio.currentTime = 0;
     audio.volume = Math.max(0, Math.min(1, volume * this.voiceVolume * this.masterVolume));
     this.currentVoice = audio;
@@ -437,12 +503,35 @@ class SoundSystem {
     return true;
   }
 
+  preloadInBackground() {
+    if (this._bgPreloaded) return;
+    this._bgPreloaded = true;
+    const priorityUrls = [
+      SFX_CLIPS.jungle_night,
+      SFX_CLIPS.drama_music,
+      SFX_CLIPS.intro_mystery,
+      SFX_CLIPS.shotgun_fire,
+      SFX_CLIPS.shotgun_reload,
+      SFX_CLIPS.enemy_alert,
+      SFX_CLIPS.step_grass,
+      SFX_CLIPS.step_crouch,
+      SFX_CLIPS.human_hit,
+    ];
+    priorityUrls.forEach((url, idx) => {
+      if (!url) return;
+      setTimeout(() => {
+        fetch(url).catch(() => {});
+      }, idx * 90);
+    });
+  }
+
   ensureContext() {
     if (this.muted) return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
+        if (this.outputDeviceId) this.applySinkId(this.ctx);
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this.masterVolume;
         this.masterGain.connect(this.ctx.destination);
@@ -913,19 +1002,22 @@ class SoundSystem {
     if (mysteryBase) {
       this.introMysteryAudio = mysteryBase.cloneNode();
       this.introMysteryAudio.loop = true;
-      this.introMysteryAudio.volume = 0.24;
+      this.applySinkId(this.introMysteryAudio);
+      this.introMysteryAudio.volume = 0.34 * this.masterVolume;
       this.introMysteryAudio.play().catch(() => {});
     }
     const engineBase = this.preloadedSfx.get('car_engine_loop');
     if (engineBase) {
       this.introEngineAudio = engineBase.cloneNode();
       this.introEngineAudio.loop = true;
-      this.introEngineAudio.volume = 0.16;
+      this.applySinkId(this.introEngineAudio);
+      this.introEngineAudio.volume = 0.14 * this.masterVolume;
       this.introEngineAudio.play().catch(() => {});
     }
 
+    this.applySinkId(audio);
     audio.currentTime = 0;
-    audio.volume = 1.0;
+    audio.volume = Math.max(0, Math.min(1, this.voiceVolume * this.masterVolume));
     this.activeSpeaker = 'Brayan';
 
     const finish = () => {
@@ -938,8 +1030,9 @@ class SoundSystem {
       this.activeSpeaker = null;
       if (this.introStopped) return;
       if (reply) {
+        this.applySinkId(reply);
         reply.currentTime = 0;
-        reply.volume = 1.0;
+        reply.volume = Math.max(0, Math.min(1, this.voiceVolume * this.masterVolume));
         const handleReplyEnd = () => {
           reply.removeEventListener('ended', handleReplyEnd);
           finish();
@@ -1403,6 +1496,7 @@ class SoundSystem {
     const vol = Math.max(0, Math.min(1.2, 0.9 * this.voiceVolume * this.masterVolume));
     if (!ctx) {
       const audio = new Audio(dataUrl);
+      this.applySinkId(audio);
       audio.volume = Math.min(1, vol);
       audio.play().catch(() => {});
       return;
@@ -1431,6 +1525,7 @@ class SoundSystem {
       })
       .catch(() => {
         const audio = new Audio(dataUrl);
+        this.applySinkId(audio);
         audio.volume = Math.min(1, vol);
         audio.play().catch(() => {});
       });

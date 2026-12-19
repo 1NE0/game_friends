@@ -1,9 +1,113 @@
 ﻿param(
-    [int]$Port = 8080
+    [int]$Port = 8080,
+    [switch]$NoOpen
 )
 
 $Root = $PSScriptRoot
 $Prefix = "http://localhost:$Port/"
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+
+public static class ConcurrentStaticServer {
+    private static readonly Dictionary<string, string> MimeTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+        { ".html", "text/html; charset=utf-8" },
+        { ".js",   "application/javascript; charset=utf-8" },
+        { ".mjs",  "application/javascript; charset=utf-8" },
+        { ".css",  "text/css; charset=utf-8" },
+        { ".json", "application/json; charset=utf-8" },
+        { ".glb",  "model/gltf-binary" },
+        { ".gltf", "model/gltf+json" },
+        { ".fbx",  "application/octet-stream" },
+        { ".bin",  "application/octet-stream" },
+        { ".png",  "image/png" },
+        { ".jpg",  "image/jpeg" },
+        { ".jpeg", "image/jpeg" },
+        { ".svg",  "image/svg+xml" },
+        { ".wav",  "audio/wav" },
+        { ".mp3",  "audio/mpeg" },
+        { ".mpeg", "audio/mpeg" },
+        { ".ogg",  "audio/ogg" }
+    };
+
+    public static void Run(HttpListener listener, string rootDir) {
+        string fullRoot = Path.GetFullPath(rootDir);
+        while (listener.IsListening) {
+            HttpListenerContext ctx;
+            try {
+                ctx = listener.GetContext();
+            } catch {
+                break;
+            }
+            ThreadPool.QueueUserWorkItem(_ => Handle(ctx, fullRoot));
+        }
+    }
+
+    private static void Handle(HttpListenerContext ctx, string fullRoot) {
+        var req = ctx.Request;
+        var res = ctx.Response;
+        bool isHead = string.Equals(req.HttpMethod, "HEAD", StringComparison.OrdinalIgnoreCase);
+        try {
+            string relPath = Uri.UnescapeDataString((req.Url.LocalPath ?? "/")).TrimStart('/');
+            if (string.IsNullOrWhiteSpace(relPath)) relPath = "index.html";
+            string safeRel = relPath.Replace('/', Path.DirectorySeparatorChar);
+            string fullPath = Path.GetFullPath(Path.Combine(fullRoot, safeRel));
+            if (!fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase)) {
+                res.StatusCode = 403;
+                return;
+            }
+            if (!File.Exists(fullPath)) {
+                string pubCandidate = Path.GetFullPath(Path.Combine(Path.Combine(fullRoot, "public"), safeRel));
+                if (pubCandidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(pubCandidate)) {
+                    fullPath = pubCandidate;
+                }
+            }
+            if (!File.Exists(fullPath)) {
+                res.StatusCode = 404;
+                byte[] nf = Encoding.UTF8.GetBytes("404 - No encontrado: " + relPath);
+                res.ContentLength64 = nf.Length;
+                if (!isHead) res.OutputStream.Write(nf, 0, nf.Length);
+                return;
+            }
+
+            var fi = new FileInfo(fullPath);
+            string ext = fi.Extension ?? "";
+            string mime;
+            res.ContentType = MimeTypes.TryGetValue(ext, out mime) ? mime : "application/octet-stream";
+
+            bool isCode = ext.Equals(".html", StringComparison.OrdinalIgnoreCase) ||
+                          ext.Equals(".js", StringComparison.OrdinalIgnoreCase) ||
+                          ext.Equals(".mjs", StringComparison.OrdinalIgnoreCase) ||
+                          ext.Equals(".css", StringComparison.OrdinalIgnoreCase);
+            bool isSw = relPath.Equals("sw.js", StringComparison.OrdinalIgnoreCase);
+            string etag = "W/\"" + fi.Length + "-" + fi.LastWriteTimeUtc.Ticks + "\"";
+            res.AddHeader("ETag", etag);
+            res.AddHeader("Cache-Control", (isCode || isSw) ? "no-cache, must-revalidate" : "public, max-age=31536000, immutable");
+            if (isSw) res.AddHeader("Service-Worker-Allowed", "/");
+
+            if (req.Headers["If-None-Match"] == etag) {
+                res.StatusCode = 304;
+                return;
+            }
+
+            res.ContentLength64 = fi.Length;
+            if (!isHead) {
+                using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536)) {
+                    fs.CopyTo(res.OutputStream);
+                }
+            }
+        } catch {
+        } finally {
+            try { res.Close(); } catch {}
+        }
+    }
+}
+"@
 
 $Listener = New-Object System.Net.HttpListener
 $Listener.Prefixes.Add($Prefix)
@@ -21,89 +125,12 @@ Write-Host "  Abre en tu navegador: $Prefix" -ForegroundColor Yellow
 Write-Host "  Presiona Ctrl+C para detener" -ForegroundColor Gray
 Write-Host "=============================================" -ForegroundColor Cyan
 
-Start-Process $Prefix
-
-$MimeTypes = @{
-    ".html" = "text/html; charset=utf-8"
-    ".js"   = "application/javascript; charset=utf-8"
-    ".mjs"  = "application/javascript; charset=utf-8"
-    ".css"  = "text/css; charset=utf-8"
-    ".json" = "application/json; charset=utf-8"
-    ".glb"  = "model/gltf-binary"
-    ".gltf" = "model/gltf+json"
-    ".bin"  = "application/octet-stream"
-    ".png"  = "image/png"
-    ".jpg"  = "image/jpeg"
-    ".jpeg" = "image/jpeg"
-    ".svg"  = "image/svg+xml"
-    ".wav"  = "audio/wav"
-    ".mp3"  = "audio/mpeg"
-    ".mpeg" = "audio/mpeg"
-    ".ogg"  = "audio/ogg"
+if (-not $NoOpen) {
+    Start-Process $Prefix
 }
 
 try {
-    while ($Listener.IsListening) {
-        $Context = $Listener.GetContext()
-        $Request = $Context.Request
-        $Response = $Context.Response
-        $IsHead = $Request.HttpMethod -eq 'HEAD'
-
-        try {
-            $RelPath = $Request.Url.LocalPath.TrimStart('/')
-            if ([string]::IsNullOrWhiteSpace($RelPath)) {
-                $RelPath = "index.html"
-            }
-
-            $SafeRelPath = $RelPath -replace '/', [System.IO.Path]::DirectorySeparatorChar
-            $FullPath = [System.IO.Path]::GetFullPath((Join-Path $Root $SafeRelPath))
-
-            # Prevent directory traversal outside root
-            if (-not $FullPath.StartsWith([System.IO.Path]::GetFullPath($Root))) {
-                $Response.StatusCode = 403
-                continue
-            }
-
-            # Map /models/... to /public/models/... when served without Vite
-            if (-not (Test-Path $FullPath -PathType Leaf)) {
-                $PublicCandidate = [System.IO.Path]::GetFullPath((Join-Path (Join-Path $Root "public") $SafeRelPath))
-                if ($PublicCandidate.StartsWith([System.IO.Path]::GetFullPath($Root)) -and (Test-Path $PublicCandidate -PathType Leaf)) {
-                    $FullPath = $PublicCandidate
-                }
-            }
-
-            if (Test-Path $FullPath -PathType Leaf) {
-                $Ext = [System.IO.Path]::GetExtension($FullPath).ToLowerInvariant()
-                $Response.ContentType = if ($MimeTypes.ContainsKey($Ext)) { $MimeTypes[$Ext] } else { "application/octet-stream" }
-                if ($Ext -in @('.html', '.js', '.mjs', '.css')) {
-                    $Response.AddHeader("Cache-Control", "no-store, no-cache, must-revalidate")
-                } else {
-                    $Response.AddHeader("Cache-Control", "public, max-age=86400")
-                }
-                $FileInfo = Get-Item $FullPath
-                $Response.ContentLength64 = $FileInfo.Length
-                if (-not $IsHead) {
-                    $Fs = [System.IO.File]::OpenRead($FullPath)
-                    try {
-                        $Fs.CopyTo($Response.OutputStream)
-                    } finally {
-                        $Fs.Dispose()
-                    }
-                }
-            } else {
-                $Response.StatusCode = 404
-                $NotFound = [System.Text.Encoding]::UTF8.GetBytes("404 - No encontrado: $RelPath")
-                $Response.ContentLength64 = $NotFound.Length
-                if (-not $IsHead) {
-                    $Response.OutputStream.Write($NotFound, 0, $NotFound.Length)
-                }
-            }
-        } catch {
-            # Ignorar errores de conexión cerrada por el navegador
-        } finally {
-            try { $Response.Close() } catch {}
-        }
-    }
+    [ConcurrentStaticServer]::Run($Listener, $Root)
 } finally {
     $Listener.Stop()
     $Listener.Close()

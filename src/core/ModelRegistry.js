@@ -360,7 +360,7 @@ function retargetMixamoClip(sourceRoot, sourceClip, clipName, targetRoot) {
   if (pairs.length === 0) return null;
 
   const duration = Math.max(0.1, sourceClip.duration);
-  const fps = 24;
+  const fps = 15;
   const sampleCount = Math.max(2, Math.ceil(duration * fps) + 1);
   const times = new Float32Array(sampleCount);
   const trackBuffers = new Map();
@@ -404,7 +404,12 @@ function retargetMixamoClip(sourceRoot, sourceClip, clipName, targetRoot) {
       }
 
       p.tgtBone.quaternion.copy(qTgtLocal);
-      p.tgtBone.updateMatrixWorld(true);
+      p.tgtBone.updateMatrix();
+      if (p.tgtBone.parent) {
+        p.tgtBone.matrixWorld.multiplyMatrices(p.tgtBone.parent.matrixWorld, p.tgtBone.matrix);
+      } else {
+        p.tgtBone.matrixWorld.copy(p.tgtBone.matrix);
+      }
 
       const buf = trackBuffers.get(p.tgtBone.name);
       const offset = i * 4;
@@ -468,10 +473,13 @@ class ModelRegistry {
     this.lowPolyRocks = [];
     this.woodenBoxes = [];
     this.trashProps = [];
+    this.extraClipsPromise = null;
+    this.cacheHits = 0;
+    this.networkLoads = 0;
   }
 
   async preloadAll(onProgress) {
-    const entries = Object.entries(MODEL_CATALOG);
+    const entries = Object.entries(MODEL_CATALOG).filter(([k]) => k !== 'slumVillage');
     const totalSteps = EXTRA_MIXAMO_CLIPS.length + entries.length + 3;
     let completed = 0;
 
@@ -480,9 +488,11 @@ class ModelRegistry {
       if (onProgress) onProgress(completed, totalSteps, label);
     };
 
-    await this.loadExtraMixamoClips(tick);
+    // Cargar animaciones Mixamo y todos los modelos/props en paralelo sin peticiones HEAD previas
+    this.extraClipsPromise = this.loadExtraMixamoClips(tick);
 
     await Promise.all([
+      this.extraClipsPromise,
       ...entries.map(([key, cfg]) =>
         this.tryLoad(key, cfg).finally(() => tick(`Cargando modelo: ${key}`))
       ),
@@ -509,11 +519,16 @@ class ModelRegistry {
     }
   }
 
+  async ensureModel(key) {
+    if (this.cache.has(key)) return this.cache.get(key);
+    const cfg = MODEL_CATALOG[key];
+    if (!cfg) return null;
+    return this.tryLoad(key, cfg);
+  }
+
   async loadLowPolyTreePack() {
     const url = '/models/low_poly_trees/pack/trees_pack.fbx';
     try {
-      const res = await fetch(url, { method: 'HEAD' });
-      if (!res.ok) return;
 
       const manager = new THREE.LoadingManager();
       manager.setURLModifier((reqUrl) => {
@@ -627,8 +642,6 @@ class ModelRegistry {
 
   async loadGlbPropPack(url, targetHeight, castShadow) {
     try {
-      const res = await fetch(url, { method: 'HEAD' });
-      if (!res.ok) return [];
       const gltf = await this.gltfLoader.loadAsync(url);
       let root = gltf.scene;
       root.updateMatrixWorld(true);
@@ -766,14 +779,28 @@ class ModelRegistry {
     return clone;
   }
 
+  recordTransferSource(url) {
+    try {
+      const absUrl = new URL(url, window.location.href).href;
+      const entries = performance.getEntriesByName(absUrl, 'resource');
+      const last = entries[entries.length - 1];
+      if (last && last.transferSize === 0) {
+        this.cacheHits++;
+      } else {
+        this.networkLoads++;
+      }
+    } catch {
+      this.networkLoads++;
+    }
+  }
+
   async loadExtraMixamoClips(onStep) {
     const loaded = [];
     await Promise.all(
       EXTRA_MIXAMO_CLIPS.map(async (item) => {
         try {
-          const res = await fetch(item.url, { method: 'HEAD' });
-          if (!res.ok) return;
           const fbx = await this.fbxLoader.loadAsync(item.url);
+          this.recordTransferSource(item.url);
           if (fbx.animations && fbx.animations.length > 0) {
             loaded.push({ name: item.name, scope: item.scope, root: fbx, clip: fbx.animations[0] });
           }
@@ -854,9 +881,6 @@ class ModelRegistry {
   async loadAssetFromUrl(key, cfg) {
     const url = cfg.url;
     try {
-      const response = await fetch(url, { method: 'HEAD' });
-      if (!response.ok) return null;
-
       const isFbx = url.toLowerCase().endsWith('.fbx');
       let rootScene;
       let animations = [];
@@ -869,6 +893,7 @@ class ModelRegistry {
         rootScene = gltf.scene;
         animations = [...(gltf.animations ?? [])];
       }
+      this.recordTransferSource(url);
 
       const customMat = cfg.textures ? await this.loadPbrMaterial(cfg.textures) : null;
 
@@ -992,7 +1017,10 @@ class ModelRegistry {
         }
       }
 
-      // Normalizar nombres nativos y agregar clips faltantes de Mixamo con retargeting en espacio de mundo
+      // Esperar animaciones Mixamo solo para personajes/enemigos que las requieran y normalizar clips
+      if (cfg.mixamoClips && this.extraClipsPromise) {
+        await this.extraClipsPromise;
+      }
       if (cfg.mixamoClips && this.extraClipSources.length > 0) {
         if (cfg.mixamoClips === 'demon') {
           // Usar las animaciones demoniacas dedicadas en lugar del clip genérico embebido
