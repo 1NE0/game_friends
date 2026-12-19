@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { modelRegistry } from './core/ModelRegistry.js';
 import { soundSystem } from './core/SoundSystem.js';
-import { WorldBuilder } from './world/WorldBuilder.js';
+import { WorldBuilder, getTerrainHeight } from './world/WorldBuilder.js';
 import { MazeWorldBuilder } from './world/MazeWorldBuilder.js';
 import { SlumWorldBuilder } from './world/SlumWorldBuilder.js';
-import { PlayerController } from './game/PlayerController.js';
+import { PlayerController, resolveCircleCollisions } from './game/PlayerController.js';
 import { createVillageEnemies, EnemyAgent, lineBlockedByObstacles, spawnDemonReinforcements, prewarmDemonPool, clearDemonPool } from './game/EnemyAI.js';
 import { FriendFollower } from './game/FriendFollower.js';
 import { CompanionAgent } from './game/CompanionAI.js';
@@ -446,15 +446,22 @@ class VillagorgonaGame {
     }
 
     if (e.code === 'KeyR' && this.state === 'PLAYING') {
-      const hasCarryTarget =
-        this.player.carryingFriend ||
-        this.companions.some((c) => !c.alive && this.player.position.distanceTo(c.position) < 3.4) ||
-        (this.friend.state === 'FOLLOWING' && this.player.position.distanceTo(this.friend.position) < 3.4);
-      if (hasCarryTarget) {
+      const equipped = this.player.getEquippedItem();
+      const canReloadEquipped =
+        (equipped === 'shotgun' && this.player.hasShotgun && this.player.shotgunMag < this.player.shotgunMagSize && this.player.shotgunReserve > 0) ||
+        (equipped === 'vsk' && this.player.hasVsk && this.player.vskMag < this.player.vskMagSize && this.player.vskReserve > 0);
+      const hasDownedAlly = this.companions.some((c) => !c.alive && this.player.position.distanceTo(c.position) < 3.4);
+      const friendClose = this.friend.state === 'FOLLOWING' && this.player.position.distanceTo(this.friend.position) < 3.0;
+      if (this.player.carryingFriend || hasDownedAlly) {
         this.toggleCarryFriend();
-      } else if (this.player.getEquippedItem() === 'shotgun') {
+      } else if (canReloadEquipped) {
+        if (equipped === 'shotgun') this.reloadShotgun();
+        else this.reloadVsk();
+      } else if (friendClose) {
+        this.toggleCarryFriend();
+      } else if (equipped === 'shotgun') {
         this.reloadShotgun();
-      } else if (this.player.getEquippedItem() === 'vsk') {
+      } else if (equipped === 'vsk') {
         this.reloadVsk();
       }
     }
@@ -988,7 +995,14 @@ class VillagorgonaGame {
     this.updatePointerHint();
   }
 
-  restartGame() {
+  restartGame(fromNet = false) {
+    if (multiplayer.isActive && !multiplayer.isHost && !fromNet) {
+      this.hud.showToast('Solo el anfitrión de la sala puede reiniciar la partida.', 2.8);
+      return;
+    }
+    if (multiplayer.isActive && multiplayer.isHost && !fromNet) {
+      multiplayer.sendRelay('game_restart', {});
+    }
     pauseScreen.classList.add('hidden');
     gameoverScreen.classList.add('hidden');
     victoryScreen.classList.add('hidden');
@@ -1100,7 +1114,7 @@ class VillagorgonaGame {
 
     const optMicVu = document.getElementById('opt-mic-vu');
     if (optMicVu) optMicVu.innerHTML = this.createVuBarsHtml(16);
-    document.getElementById('btn-opt-mic-test')?.addEventListener('click', () => this.toggleVoiceChat(true));
+    document.getElementById('btn-opt-mic-test')?.addEventListener('click', () => this.toggleVoiceChat(false));
   }
 
   escapeHtml(str) {
@@ -1216,7 +1230,7 @@ class VillagorgonaGame {
       }
     });
 
-    btnRoomMic?.addEventListener('click', () => this.toggleVoiceChat(true));
+    btnRoomMic?.addEventListener('click', () => this.toggleVoiceChat(false));
 
     btnCopy?.addEventListener('click', () => {
       const code = multiplayer.room?.code;
@@ -1246,6 +1260,22 @@ class VillagorgonaGame {
     multiplayer.on('rooms_list', (rooms) => this.renderRoomsList(rooms));
     multiplayer.on('room_update', (room) => this.renderMpRoom(room));
     multiplayer.on('game_started', () => this.startMultiplayerGame());
+
+    multiplayer.on('net:game_victory', ({ data }) => {
+      if (this.state !== 'VICTORY') {
+        this.triggerVictory(data || {});
+      }
+    });
+
+    multiplayer.on('net:game_over', ({ data }) => {
+      if (this.state !== 'GAMEOVER') {
+        this.triggerGameOver(data?.reason || 'La misión ha fracasado.', true);
+      }
+    });
+
+    multiplayer.on('net:game_restart', () => {
+      this.restartGame(true);
+    });
 
     multiplayer.on('net:sound_event', ({ data }) => {
       if (data && (this.state === 'PLAYING' || this.state === 'INTRO' || this.state === 'VICTORY')) {
@@ -1400,6 +1430,29 @@ class VillagorgonaGame {
     }
   }
 
+  setMicFeedback(msg, isError = false) {
+    const errEl = document.getElementById('mp-error');
+    if (errEl && this.state === 'MENU' && this.activeMenuScreen === 'mp') {
+      errEl.textContent = msg || '';
+      errEl.classList.toggle('hidden', !msg);
+    }
+    const optCard = document.querySelector('.opt-mic-card');
+    if (optCard) {
+      let note = optCard.querySelector('.opt-mic-status');
+      if (!note) {
+        note = document.createElement('div');
+        note.className = 'opt-mic-status';
+        note.style.cssText = 'font-size:12px;margin-top:6px;opacity:0.9;';
+        optCard.appendChild(note);
+      }
+      note.textContent = msg || '';
+      note.style.color = isError ? '#fca5a5' : '#86efac';
+    }
+    if (msg && this.state === 'PLAYING' && this.hud) {
+      this.hud.showToast(msg, 3.2);
+    }
+  }
+
   async toggleVoiceChat(silentToast = false) {
     if (this.micActive) {
       this.micActive = false;
@@ -1416,23 +1469,42 @@ class VillagorgonaGame {
       this.micAudioCtx = null;
       this.updateMicButtonsUi();
       if (multiplayer.isActive) multiplayer.sendRelay('voice_level', { level: 0 });
-      if (!silentToast) this.hud.showToast('🎙️ Micrófono desactivado.', 2.0);
+      this.setMicFeedback(silentToast ? '' : '🎙️ Micrófono desactivado.');
+      return;
+    }
+
+    if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+      this.setMicFeedback('El micrófono requiere HTTPS para activarse en el navegador.', true);
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      if (!silentToast) this.hud.showToast('Tu navegador no soporta micrófono.', 2.5);
+      this.setMicFeedback('Tu navegador o contexto actual no permite acceder al micrófono.', true);
       return;
     }
+
+    // Crear/reanudar AudioContext dentro del clic del usuario para que el analizador no quede suspendido
+    let pendingCtx = null;
     try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        pendingCtx = new AudioCtx();
+        if (pendingCtx.state === 'suspended') {
+          pendingCtx.resume().catch(() => {});
+        }
+      }
+    } catch {}
+
+    try {
+      this.setMicFeedback('');
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       this.micStream = stream;
       this.micActive = true;
 
       // Analizador en tiempo real para las barras de voz (VU meter) en sala y opciones
       try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) {
-          this.micAudioCtx = new AudioCtx();
+        if (pendingCtx) {
+          if (pendingCtx.state === 'suspended') await pendingCtx.resume().catch(() => {});
+          this.micAudioCtx = pendingCtx;
           const src = this.micAudioCtx.createMediaStreamSource(stream);
           this.micAnalyser = this.micAudioCtx.createAnalyser();
           this.micAnalyser.fftSize = 256;
@@ -1442,56 +1514,83 @@ class VillagorgonaGame {
       } catch {}
 
       this.updateMicButtonsUi();
-      const startSlice = () => {
-        if (!this.micActive || !this.micStream) return;
-        const chunks = [];
-        const recorder = new MediaRecorder(this.micStream);
-        this.micRecorder = recorder;
-        recorder.ondataavailable = (ev) => {
-          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-        };
-        recorder.onstop = () => {
-          if (!this.micActive) return;
-          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-          if (blob.size >= 180) {
-            if (this.state === 'PLAYING' && this.player?.isDog) {
-              const now = performance.now();
-              if (now - this.lastMicBarkTs > 1200) {
-                this.lastMicBarkTs = now;
-                this.player.triggerBark();
-                if (multiplayer.isActive) {
-                  multiplayer.sendRelay('dog_bark', {
-                    x: +this.player.position.x.toFixed(2),
-                    y: +this.player.position.y.toFixed(2),
-                    z: +this.player.position.z.toFixed(2),
-                  });
+
+      const supportedMime = typeof MediaRecorder !== 'undefined'
+        ? ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((t) => {
+            try { return MediaRecorder.isTypeSupported?.(t); } catch { return false; }
+          })
+        : null;
+
+      if (typeof MediaRecorder !== 'undefined') {
+        const startSlice = () => {
+          if (!this.micActive || !this.micStream) return;
+          const chunks = [];
+          let recorder;
+          try {
+            recorder = supportedMime
+              ? new MediaRecorder(this.micStream, { mimeType: supportedMime })
+              : new MediaRecorder(this.micStream);
+          } catch {
+            return;
+          }
+          this.micRecorder = recorder;
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+          };
+          recorder.onstop = () => {
+            if (!this.micActive) return;
+            const blob = new Blob(chunks, { type: recorder.mimeType || supportedMime || 'audio/webm' });
+            if (blob.size >= 180) {
+              if (this.state === 'PLAYING' && this.player?.isDog) {
+                const now = performance.now();
+                if (now - this.lastMicBarkTs > 1200) {
+                  this.lastMicBarkTs = now;
+                  this.player.triggerBark();
+                  if (multiplayer.isActive) {
+                    multiplayer.sendRelay('dog_bark', {
+                      x: +this.player.position.x.toFixed(2),
+                      y: +this.player.position.y.toFixed(2),
+                      z: +this.player.position.z.toFixed(2),
+                    });
+                  }
                 }
+              } else if (multiplayer.isActive) {
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                  if (typeof reader.result === 'string' && (!this.player?.isDog || this.state === 'MENU')) {
+                    multiplayer.sendRelay('voice_audio', { audio: reader.result });
+                  }
+                };
+                reader.readAsDataURL(blob);
               }
-            } else if (multiplayer.isActive) {
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                if (typeof reader.result === 'string' && (!this.player?.isDog || this.state === 'MENU')) {
-                  multiplayer.sendRelay('voice_audio', { audio: reader.result });
-                }
-              };
-              reader.readAsDataURL(blob);
             }
-          }
-          if (this.micActive) startSlice();
+            if (this.micActive) startSlice();
+          };
+          try {
+            recorder.start();
+            this.micSliceTimer = setTimeout(() => {
+              if (recorder.state === 'recording') {
+                try { recorder.stop(); } catch {}
+              }
+            }, 420);
+          } catch {}
         };
-        recorder.start();
-        this.micSliceTimer = setTimeout(() => {
-          if (recorder.state === 'recording') {
-            try { recorder.stop(); } catch {}
-          }
-        }, 420);
-      };
-      startSlice();
-      if (!silentToast) this.hud.showToast('🎙️ Micrófono activado (presiona T para silenciar).', 2.8);
-    } catch {
+        startSlice();
+      }
+      this.setMicFeedback(
+        silentToast ? '' : '🎙️ Micrófono activado (habla para probar o presiona T para silenciar).'
+      );
+    } catch (err) {
       this.micActive = false;
+      try { pendingCtx?.close(); } catch {}
       this.updateMicButtonsUi();
-      if (!silentToast) this.hud.showToast('No se pudo acceder al micrófono.', 2.5);
+      const reason =
+        err?.name === 'NotAllowedError'
+          ? 'Permiso de micrófono denegado en el navegador.'
+          : err?.name === 'NotFoundError'
+          ? 'No se detectó ningún micrófono conectado.'
+          : 'No se pudo acceder al micrófono.';
+      this.setMicFeedback(reason, true);
     }
   }
 
@@ -2052,6 +2151,11 @@ class VillagorgonaGame {
             stun: e.stunTimer > 0,
             anim: e.currentAnimState || 'idle',
             aseq: e.actionSeq || 0,
+            abductId: e.abductTarget
+              ? (e.abductTarget === this.player
+                  ? multiplayer.selfId
+                  : (e.abductTarget.id || e.abductTarget.name || null))
+              : null,
           })),
         });
       }
@@ -2111,6 +2215,7 @@ class VillagorgonaGame {
     }
 
     if (Array.isArray(state.enemies)) {
+      let selfAbductingEnemy = null;
       for (const ed of state.enemies) {
         let enemy = this.enemies.find((e) => e.id === ed.id);
         if (!enemy && !ed.boss) {
@@ -2146,6 +2251,18 @@ class VillagorgonaGame {
         enemy.stunTimer = ed.stun ? 0.5 : 0;
         enemy.currentAnimState = ed.anim || 'idle';
         if (typeof ed.aseq === 'number') enemy.actionSeq = ed.aseq;
+
+        if (ed.abductId && !ed.dead) {
+          let victim = null;
+          if (ed.abductId === multiplayer.selfId) victim = this.player;
+          else victim = this.remotePlayers.get(ed.abductId) || this.companions.find((c) => c.name === ed.abductId) || (ed.abductId === 'Juancho' ? this.friend : null);
+          enemy.abductTarget = victim;
+          if (victim === this.player) selfAbductingEnemy = enemy;
+        } else if (enemy.abductTarget) {
+          if (enemy.abductTarget.abductedBy === enemy) enemy.abductTarget.abductedBy = null;
+          enemy.abductTarget = null;
+        }
+
         enemy.updateIndicators();
         if (enemy.hpBarGroup) {
           if (enemy.dead || enemy.hp >= enemy.maxHp) {
@@ -2159,6 +2276,18 @@ class VillagorgonaGame {
           }
         }
         if (enemy.starsGroup) enemy.starsGroup.visible = Boolean(ed.stun) && !ed.dead;
+      }
+
+      if (selfAbductingEnemy) {
+        if (this.player.abductedBy !== selfAbductingEnemy) {
+          this.player.abductedBy = selfAbductingEnemy;
+          this.hud.showToast('💀 ¡El Acechador te atrapó y te arrastra al bosque! ¡Dispara para soltarte!', 4.2);
+        }
+      } else if (this.player.abductedBy) {
+        this.player.abductedBy = null;
+        resolveCircleCollisions(this.player.position, this.player.radius, this.world.colliders);
+        this.player.position.y = getTerrainHeight(this.player.position.x, this.player.position.z);
+        this.hud.showToast('💥 ¡Te liberaste del Acechador!', 3.0);
       }
     }
   }
@@ -2687,7 +2816,7 @@ class VillagorgonaGame {
 
     if (this.player.getEquippedItem() === 'shotgun') {
       if (this.player.shotgunReloadTimer > 0) {
-        this.hud.setInteractPrompt('Recargando escopeta...');
+        this.hud.setInteractPrompt(`Recargando escopeta... (${this.player.shotgunReloadTimer.toFixed(1)}s)`);
         return;
       }
       if (this.player.shotgunMag <= 0) {
@@ -2700,7 +2829,7 @@ class VillagorgonaGame {
       }
     } else if (this.player.getEquippedItem() === 'vsk') {
       if (this.player.vskReloadTimer > 0) {
-        this.hud.setInteractPrompt('Recargando Rifle VSK...');
+        this.hud.setInteractPrompt(`Recargando Rifle VSK... (${this.player.vskReloadTimer.toFixed(1)}s)`);
         return;
       }
       if (this.player.vskMag <= 0) {
@@ -3038,11 +3167,13 @@ class VillagorgonaGame {
         this.hordeWaveTimer = 10;
         const aliveDemons = this.enemies.filter((e) => !e.dead && !e.isBoss).length;
         if (aliveDemons < 20) {
+          const humans = this.getHumanPlayers();
+          const anchor = humans.length ? humans[Math.floor(Math.random() * humans.length)] : this.player;
           const look = new THREE.Vector3();
           this.camera.getWorldDirection(look);
-          const extra = spawnDemonReinforcements(this.scene, this.world, this.player.position, look, 6);
+          const extra = spawnDemonReinforcements(this.scene, this.world, anchor.position, look, 6);
           this.enemies.push(...extra);
-          soundSystem.playDemonRoar(2.0);
+          soundSystem.playDemonRoar(2.0, anchor.position);
         }
       }
     }
@@ -3051,20 +3182,20 @@ class VillagorgonaGame {
     if (this.world?.isMazeLevel) {
       if (this.world.hasTotem) {
         if (this.world.exitBeacon) this.world.exitBeacon.visible = true;
-        if (this.player.position.distanceTo(this.world.exitZone) < 6.0) {
+        if ((!multiplayer.isActive || multiplayer.isHost) && this.getHumanPlayers().some((h) => h.position.distanceTo(this.world.exitZone) < 6.0)) {
           this.triggerVictory();
         }
       }
-    } else if (this.friend.state === 'FOLLOWING') {
-      const playerAtExit = this.player.position.distanceTo(this.world.exitZone) < 5.5;
+    } else if (this.friend.state === 'FOLLOWING' && (!multiplayer.isActive || multiplayer.isHost)) {
       const friendAtExit = this.friend.position.distanceTo(this.world.exitZone) < 7.5;
-      if (playerAtExit && friendAtExit) {
+      const anyHumanAtExit = this.getHumanPlayers().some((h) => h.position.distanceTo(this.world.exitZone) < 6.5);
+      if (anyHumanAtExit && friendAtExit) {
         this.triggerVictory();
       }
     }
 
-    // Derrota si matan a Juancho (solo Nivel 1)
-    if (!this.world?.isMazeLevel && !this.friend.alive && this.state === 'PLAYING') {
+    // Derrota si matan a Juancho (solo Nivel 1, desde autoridad sincronizada)
+    if ((!multiplayer.isActive || multiplayer.isHost) && !this.world?.isMazeLevel && !this.friend.alive && this.state === 'PLAYING') {
       this.triggerGameOver('💀 ¡Mataron a Juancho! No lograste protegerlo de la horda.');
       return;
     }
@@ -3077,7 +3208,11 @@ class VillagorgonaGame {
     }
   }
 
-  triggerGameOver(reason) {
+  triggerGameOver(reason, fromNet = false) {
+    if (this.state === 'GAMEOVER') return;
+    if (!fromNet && multiplayer.isActive && multiplayer.isHost) {
+      multiplayer.sendRelay('game_over', { reason });
+    }
     this.state = 'GAMEOVER';
     document.getElementById('gameover-reason').textContent = reason;
     gameoverScreen.classList.remove('hidden');
@@ -3085,13 +3220,27 @@ class VillagorgonaGame {
     if (document.pointerLockElement) document.exitPointerLock?.();
   }
 
-  triggerVictory() {
+  triggerVictory(netData = null) {
+    if (this.state === 'VICTORY') return;
+    if (!netData && multiplayer.isActive && multiplayer.isHost) {
+      multiplayer.sendRelay('game_victory', {
+        secs: Math.round(this.elapsedTime),
+        isMaze: Boolean(this.world?.isMazeLevel),
+        medsTotal: this.medsTotal,
+      });
+    }
     this.state = 'VICTORY';
-    soundSystem.playVictory();
-    const secs = Math.round(this.elapsedTime);
-    document.getElementById('victory-stats').textContent = this.world?.isMazeLevel
-      ? `¡Quemaron los ${this.medsTotal} huesos malditos, vencieron a la Bruja y escaparon al carro con su Tótem en ${secs} segundos!`
-      : `Sebas rescató a Juancho con los ${this.medsTotal} medicamentos y escaparon juntos de su mujer y la tribu hasta el carro en ${secs} segundos.`;
+    if (!netData) {
+      soundSystem.playVictory();
+    } else {
+      soundSystem.playFromNetwork({ type: 'victory' });
+    }
+    const secs = netData?.secs ?? Math.round(this.elapsedTime);
+    const isMaze = netData?.isMaze ?? Boolean(this.world?.isMazeLevel);
+    const medsTotal = netData?.medsTotal ?? this.medsTotal;
+    document.getElementById('victory-stats').textContent = isMaze
+      ? `¡Quemaron los ${medsTotal} huesos malditos, vencieron a la Bruja y escaparon al carro con su Tótem en ${secs} segundos!`
+      : `¡Rescataron a Juancho con los ${medsTotal} medicamentos y escaparon juntos de su mujer y la tribu hasta el carro en ${secs} segundos!`;
     victoryScreen.classList.remove('hidden');
     this.hud.setPlayingVisible(false);
     if (document.pointerLockElement) document.exitPointerLock?.();
@@ -3332,6 +3481,22 @@ class VillagorgonaGame {
                   dt,
                   actionToken: enemy.actionSeq ?? null,
                 });
+              }
+            }
+            if (enemy.isQuadruped && enemy.abductTarget && !enemy.dead && enemy.abductTarget !== this.player) {
+              const v = enemy.abductTarget;
+              const ty = getTerrainHeight(enemy.position.x, enemy.position.z);
+              if (enemy.quadCarryHand) {
+                enemy.group.updateMatrixWorld(true);
+                const hp = new THREE.Vector3();
+                enemy.quadCarryHand.getWorldPosition(hp);
+                v.position.set(hp.x, Math.max(ty + 0.08, hp.y - 1.38), hp.z);
+              } else {
+                v.position.set(enemy.position.x + Math.sin(enemy.yaw) * 1.0, ty + 0.14, enemy.position.z + Math.cos(enemy.yaw) * 1.0);
+              }
+              if (v.group) {
+                v.group.position.copy(v.position);
+                v.group.rotation.y = enemy.yaw + Math.PI;
               }
             }
           }

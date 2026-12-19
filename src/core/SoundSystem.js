@@ -216,6 +216,10 @@ class SoundSystem {
       maxDistance = 36,
       channel = null,
       channelCooldownSec = 0,
+      fadeInSec = 0,
+      fadeOutSec = 0,
+      maxDurationSec = 0,
+      lowpassHz = 0,
       onEnded = null,
     } = {}
   ) {
@@ -265,19 +269,43 @@ class SoundSystem {
         panner.setPosition(pos.x, (pos.y ?? 0) + 1.3, pos.z);
       }
 
+      const targetVol = Math.max(0.05, Math.min(1.5, volume));
       const gain = ctx.createGain();
-      gain.gain.value = Math.max(0.05, Math.min(1.5, volume));
+      const now = ctx.currentTime;
+      const dur = maxDurationSec > 0 ? Math.min(buf.duration, maxDurationSec) : buf.duration;
+      if (fadeInSec > 0) {
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(targetVol, now + Math.min(fadeInSec, dur * 0.4));
+      } else {
+        gain.gain.setValueAtTime(targetVol, now);
+      }
+      if (fadeOutSec > 0 && dur > 0.08) {
+        const outStart = Math.max(now + 0.02, now + dur - fadeOutSec);
+        gain.gain.setValueAtTime(targetVol, outStart);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      }
 
-      src.connect(panner);
+      let lastNode = src;
+      if (lowpassHz > 0) {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(lowpassHz, now);
+        lastNode.connect(lp);
+        lastNode = lp;
+      }
+      lastNode.connect(panner);
       panner.connect(gain);
       gain.connect(this.getOutputNode());
-      const safetyMs = Math.ceil((buf.duration + 0.6) * 1000);
+      const safetyMs = Math.ceil((dur + 0.6) * 1000);
       const timerId = setTimeout(releaseChannel, safetyMs);
       src.onended = () => {
         clearTimeout(timerId);
         releaseChannel();
       };
-      src.start();
+      src.start(now);
+      if (maxDurationSec > 0 && dur < buf.duration) {
+        src.stop(now + dur + 0.02);
+      }
     });
     return true;
   }
@@ -738,8 +766,46 @@ class SoundSystem {
   }
 
   playEnemyHit({ isBoss = false, isTransformed = false, pos = null } = {}) {
-    const key = isBoss ? 'diana_hit' : isTransformed ? 'demon_pain' : 'human_hit';
-    this.playSfx(key, 0.85, 0.15, pos);
+    if (this.muted) return;
+    const now = performance.now() / 1000;
+    const lastHit = this.voiceCooldowns.get('sfx_enemy_hit') ?? -999;
+    if (now - lastHit < 0.11) return;
+    this.voiceCooldowns.set('sfx_enemy_hit', now);
+
+    if (!this.suppressNetBroadcast) {
+      this.emitNetSound({ type: 'enemy_hit', isBoss: Boolean(isBoss), isTransformed: Boolean(isTransformed), pos });
+    }
+    if (pos && !this.isWithinListenerRange(pos, 38)) return;
+
+    // 1. Golpe orgánico suave (sin corte abrupto ni pitidos al disparar rápido)
+    this.playFilteredNoise({
+      duration: 0.11,
+      freqStart: isTransformed ? 460 : 580,
+      freqEnd: 140,
+      q: 1.6,
+      gain: 0.16,
+      worldPos: pos,
+      maxDistance: 34,
+    });
+
+    // 2. Quejido atenuado con fade-in/out y cooldown de 0.7s para evitar gritos abruptos repetidos
+    const lastVocal = this.voiceCooldowns.get('sfx_enemy_hit_vocal') ?? -999;
+    if (now - lastVocal >= 0.7) {
+      this.voiceCooldowns.set('sfx_enemy_hit_vocal', now);
+      const key = isBoss ? 'diana_hit' : isTransformed ? 'demon_pain' : 'human_hit';
+      const url = SFX_CLIPS[key];
+      if (url && pos) {
+        this.playSpatialUrl(url, pos, {
+          volume: isTransformed ? 0.36 : 0.44,
+          refDistance: 5,
+          maxDistance: 34,
+          fadeInSec: 0.06,
+          fadeOutSec: 0.24,
+          maxDurationSec: 0.72,
+          lowpassHz: 2400,
+        });
+      }
+    }
   }
 
   playRescueAction() {
@@ -1158,6 +1224,13 @@ class SoundSystem {
       switch (ev.type) {
         case 'sfx':
           this.playSfx(ev.key, ev.volume ?? 0.85, 0, ev.pos || null, { sync: false, maxDistance: ev.maxDistance ?? 46 });
+          break;
+        case 'enemy_hit':
+          this.playEnemyHit({
+            isBoss: Boolean(ev.isBoss),
+            isTransformed: Boolean(ev.isTransformed),
+            pos: ev.pos || null,
+          });
           break;
         case 'voice':
           this.playVoice(ev.key, 0, ev.volume ?? 0.95, ev.pos || null, {

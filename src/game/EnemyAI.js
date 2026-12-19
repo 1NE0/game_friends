@@ -130,7 +130,7 @@ export class EnemyAgent {
     this.normalModelKey = resolvedKey;
     this.isWitch = resolvedKey === 'witch';
     this.isQuadruped = resolvedKey === 'quadruped';
-    this.maxHp = this.isQuadruped ? 520 : isBoss ? 240 : 100;
+    this.maxHp = this.isQuadruped ? 820 : isBoss ? 240 : 100;
     this.hp = this.maxHp;
     this.dead = false;
     this.walkSpeed = speed;
@@ -444,7 +444,7 @@ export class EnemyAgent {
   }
 
   canDetectTarget(target) {
-    if (!target || target.isDog) {
+    if (!target || target.dead || target.alive === false || target.isDog) {
       return { seen: false, heard: false, strength: 0, dist: Infinity, target };
     }
     const toX = target.position.x - this.position.x;
@@ -490,11 +490,14 @@ export class EnemyAgent {
   }
 
   detectBestTarget(player, companions, friend = null) {
-    const candidates = [player, ...companions.filter((c) => c.alive)];
+    const candidates = [
+      ...(player && !player.dead && player.alive !== false ? [player] : []),
+      ...companions.filter((c) => c && !c.dead && c.alive !== false),
+    ];
     if (friend && friend.state === 'FOLLOWING' && friend.alive && !friend.beingCarried) {
       candidates.push(friend);
     }
-    let best = { seen: false, heard: false, strength: 0, dist: Infinity, target: player };
+    let best = { seen: false, heard: false, strength: 0, dist: Infinity, target: candidates[0] || player };
 
     for (const c of candidates) {
       const det = this.canDetectTarget(c);
@@ -621,9 +624,20 @@ export class EnemyAgent {
     if (hordeActive) {
       this.state = 'ALERT';
       this.suspicion = 1;
-      const dPlayer = this.position.distanceTo(player.position);
-      const dFriend = !friend.beingCarried ? this.position.distanceTo(friend.position) : Infinity;
-      const chaseTarget = dFriend < dPlayer ? friend : player;
+      let chaseTarget = null;
+      let bestDist = Infinity;
+      const consider = (actor) => {
+        if (!actor || actor.dead || actor.alive === false || actor.isDog || actor.abductedBy) return;
+        const d = this.position.distanceTo(actor.position);
+        if (d < bestDist) {
+          bestDist = d;
+          chaseTarget = actor;
+        }
+      };
+      consider(player);
+      if (!friend.beingCarried) consider(friend);
+      for (const c of companions) consider(c);
+      if (!chaseTarget) chaseTarget = player;
       this.activeTarget = chaseTarget;
       this.investigateTarget.copy(chaseTarget.position);
       this.lostTimer = 0;

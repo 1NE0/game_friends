@@ -472,7 +472,25 @@ export class PlayerController {
       return;
     }
 
-    if (this.abductedBy && !this.abductedBy.dead && this.abductedBy.abductTarget === this) {
+    if (this.abductedBy && !this.abductedBy.dead) {
+      const abductor = this.abductedBy;
+      const terrainY = getTerrainHeight(abductor.position.x, abductor.position.z);
+      if (abductor.quadCarryHand) {
+        abductor.group?.updateMatrixWorld(true);
+        const handPos = new THREE.Vector3();
+        abductor.quadCarryHand.getWorldPosition(handPos);
+        this.position.set(
+          handPos.x,
+          Math.max(terrainY + 0.14, handPos.y - 1.25),
+          handPos.z
+        );
+      } else {
+        this.position.set(
+          abductor.position.x + Math.sin(abductor.yaw || 0) * 1.0,
+          terrainY + 0.18,
+          abductor.position.z + Math.cos(abductor.yaw || 0) * 1.0
+        );
+      }
       this.velocity.set(0, 0, 0);
       this.carryingFriend = false;
       this.crouching = false;
@@ -480,7 +498,7 @@ export class PlayerController {
       this.noiseLevel = 0.8;
       this.noiseRadius = 12;
       this.group.position.copy(this.position);
-      this.group.rotation.y = this.abductedBy.yaw + Math.PI;
+      this.group.rotation.y = (abductor.yaw || 0) + Math.PI;
       this.currentAnimState = 'abducted';
       updateCharacterAnimation(this.instance, { state: 'abducted', time: this.animTime, dt });
       this.updateShotgunView(dt);
@@ -749,9 +767,14 @@ export class PlayerController {
     this.muzzleFlashMesh.scale.setScalar(0.9 + Math.random() * 0.4);
     if (this.shotgunInst?.mixer && this.shotgunInst.actions.shoot) {
       const shootAct = this.shotgunInst.actions.shoot;
-      const idleAct = this.shotgunInst.actions.idle;
-      idleAct?.fadeOut(0.05);
+      this.shotgunInst.actions.idle?.stop();
+      this.shotgunInst.actions.reload?.stop();
+      this.shotgunInst.actions.equip?.stop();
+      shootAct.enabled = true;
+      shootAct.stopFading();
       shootAct.reset();
+      shootAct.setEffectiveWeight(1);
+      shootAct.setEffectiveTimeScale(1);
       shootAct.setLoop(THREE.LoopOnce, 1);
       shootAct.clampWhenFinished = true;
       shootAct.play();
@@ -764,16 +787,21 @@ export class PlayerController {
     const reloadDur = 1.6;
     this.shotgunReloadTimer = reloadDur;
     this.shotgunCooldown = reloadDur;
+    this.shotgunShootTimer = 0;
     const reloadAct = this.shotgunInst?.actions.reload;
     if (this.shotgunInst?.mixer && reloadAct) {
       const clipDur = Math.max(0.2, reloadAct.getClip().duration || 1.6);
-      this.shotgunInst.actions.idle?.fadeOut(0.12);
-      this.shotgunInst.actions.shoot?.fadeOut(0.1);
+      this.shotgunInst.actions.idle?.stop();
+      this.shotgunInst.actions.shoot?.stop();
+      this.shotgunInst.actions.equip?.stop();
+      reloadAct.enabled = true;
+      reloadAct.stopFading();
       reloadAct.reset();
-      reloadAct.timeScale = clipDur / reloadDur;
+      reloadAct.setEffectiveWeight(1);
+      reloadAct.setEffectiveTimeScale(clipDur / reloadDur);
       reloadAct.setLoop(THREE.LoopOnce, 1);
       reloadAct.clampWhenFinished = true;
-      reloadAct.fadeIn(0.12).play();
+      reloadAct.play();
     }
     return true;
   }
@@ -789,8 +817,11 @@ export class PlayerController {
         this.shotgunReserve -= need;
         const idleAct = this.shotgunInst?.actions.idle;
         if (idleAct) {
-          this.shotgunInst.actions.reload?.fadeOut(0.18);
-          idleAct.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.18).play();
+          this.shotgunInst.actions.reload?.stop();
+          this.shotgunInst.actions.shoot?.stop();
+          idleAct.enabled = true;
+          idleAct.stopFading();
+          idleAct.reset().setEffectiveWeight(1).setEffectiveTimeScale(0.45).setLoop(THREE.LoopRepeat, Infinity).play();
         }
       }
     }
@@ -804,15 +835,20 @@ export class PlayerController {
 
     const show = !this.isDog && this.firstPerson && this.hasShotgun && this.getEquippedItem() === 'shotgun' && !this.carryingFriend && !this.dead;
     this.shotgunInst.group.visible = show;
-    if (!show) return;
+    if (!show) {
+      if (this.shotgunReloadTimer > 0) this.shotgunInst.mixer?.update(dt);
+      return;
+    }
 
     if (this.shotgunShootTimer <= 0 && this.shotgunReloadTimer <= 0 && this.shotgunInst.actions.idle) {
       const idleAct = this.shotgunInst.actions.idle;
-      idleAct.timeScale = 0.45;
-      if (!idleAct.isRunning()) {
-        this.shotgunInst.actions.shoot?.fadeOut(0.16);
-        this.shotgunInst.actions.reload?.fadeOut(0.16);
-        idleAct.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.16).play();
+      idleAct.enabled = true;
+      idleAct.setEffectiveTimeScale(0.45);
+      if (!idleAct.isRunning() || idleAct.getEffectiveWeight() < 0.5) {
+        this.shotgunInst.actions.shoot?.stop();
+        this.shotgunInst.actions.reload?.stop();
+        idleAct.stopFading();
+        idleAct.reset().setEffectiveWeight(1).setLoop(THREE.LoopRepeat, Infinity).play();
       }
     }
     this.shotgunInst.mixer?.update(dt);
@@ -828,10 +864,13 @@ export class PlayerController {
     const shootAct = this.vskInst?.actions.shoot;
     if (this.vskInst?.mixer && shootAct) {
       Object.entries(this.vskInst.actions).forEach(([k, act]) => {
-        if (k !== 'shoot') act.fadeOut(0.04);
+        if (k !== 'shoot') act.stop();
       });
+      shootAct.enabled = true;
+      shootAct.stopFading();
       shootAct.reset();
-      shootAct.timeScale = 1.4;
+      shootAct.setEffectiveWeight(1);
+      shootAct.setEffectiveTimeScale(1.4);
       shootAct.setLoop(THREE.LoopOnce, 1);
       shootAct.clampWhenFinished = true;
       shootAct.play();
@@ -847,17 +886,21 @@ export class PlayerController {
     const reloadDur = isEmpty ? 1.85 : 1.45;
     this.vskReloadTimer = reloadDur;
     this.vskCooldown = reloadDur;
+    this.vskShootTimer = 0;
     const reloadAct = this.vskInst?.actions[reloadKey];
     if (this.vskInst?.mixer && reloadAct) {
       const clipDur = Math.max(0.2, reloadAct.getClip().duration || reloadDur);
       Object.entries(this.vskInst.actions).forEach(([k, act]) => {
-        if (k !== reloadKey) act.fadeOut(0.1);
+        if (k !== reloadKey) act.stop();
       });
+      reloadAct.enabled = true;
+      reloadAct.stopFading();
       reloadAct.reset();
-      reloadAct.timeScale = clipDur / reloadDur;
+      reloadAct.setEffectiveWeight(1);
+      reloadAct.setEffectiveTimeScale(clipDur / reloadDur);
       reloadAct.setLoop(THREE.LoopOnce, 1);
       reloadAct.clampWhenFinished = true;
-      reloadAct.fadeIn(0.1).play();
+      reloadAct.play();
       this.vskActiveClipKey = reloadKey;
     }
     return true;
@@ -879,7 +922,10 @@ export class PlayerController {
 
     const show = !this.isDog && this.firstPerson && this.hasVsk && this.getEquippedItem() === 'vsk' && !this.carryingFriend && !this.dead;
     this.vskInst.group.visible = show;
-    if (!show) return;
+    if (!show) {
+      if (this.vskReloadTimer > 0) this.vskInst.mixer?.update(dt);
+      return;
+    }
 
     if (this.vskShootTimer <= 0 && this.vskReloadTimer <= 0) {
       const locoKey = this.sprinting && isMoving ? 'sprint' : isMoving ? 'walk' : 'idle';
@@ -888,7 +934,9 @@ export class PlayerController {
         Object.entries(this.vskInst.actions).forEach(([k, act]) => {
           if (k !== locoKey) act.fadeOut(0.14);
         });
-        targetAct.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.14).play();
+        targetAct.enabled = true;
+        targetAct.stopFading();
+        targetAct.reset().setEffectiveWeight(1).setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.14).play();
         this.vskActiveClipKey = locoKey;
       }
     }
